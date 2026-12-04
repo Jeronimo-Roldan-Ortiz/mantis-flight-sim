@@ -15,6 +15,9 @@ final class RenderView: MTKView, MTKViewDelegate {
     var renderScale: Double
     weak var input: InputManager?
     private var last: NSPoint?
+    private var autoShot = ProcessInfo.processInfo.environment["MANTIS_AUTOSHOT"]
+    private let autoShotAt = Double(ProcessInfo.processInfo.environment["MANTIS_AUTOSHOT_AT"] ?? "") ?? 10
+    private let startTime = CACurrentMediaTime()
 
     init(frame: NSRect, scene: SCNScene, pointOfView: SCNNode, delegate: SCNSceneRendererDelegate, scale: Double) {
         let dev = GPUTex.device
@@ -78,6 +81,21 @@ final class RenderView: MTKView, MTKViewDelegate {
             s.encode(commandBuffer: cb)
         } else {
             bilinear.encode(commandBuffer: cb, sourceTexture: color, destinationTexture: out)
+        }
+        if let path = autoShot, CACurrentMediaTime() - startTime > autoShotAt {       // self-test: save what is on screen, optionally quit
+            autoShot = nil
+            let w = out.width, h = out.height
+            cb.addCompletedHandler { _ in
+                var px = [UInt8](repeating: 0, count: w * h * 4)
+                out.getBytes(&px, bytesPerRow: w * 4, from: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0)
+                for i in stride(from: 0, to: px.count, by: 4) { px.swapAt(i, i + 2); px[i + 3] = 255 }
+                let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+                if let ctx = CGContext(data: &px, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue),
+                   let img = ctx.makeImage(), let png = NSBitmapImageRep(cgImage: img).representation(using: .png, properties: [:]) {
+                    try? png.write(to: URL(fileURLWithPath: path)); print("auto shot \(w)x\(h) -> \(path)"); fflush(stdout)
+                }
+                if ProcessInfo.processInfo.environment["MANTIS_AUTOQUIT"] != nil { DispatchQueue.main.async { NSApp.terminate(nil) } }
+            }
         }
         cb.present(drawable)
         cb.commit()

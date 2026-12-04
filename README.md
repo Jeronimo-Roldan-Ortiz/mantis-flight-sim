@@ -3,25 +3,33 @@
 A third-person flight simulator of the **MANTIS MT-4**, a V-tail jet UAV, built directly from its
 [OpenVSP](https://openvsp.org) model. It comes in two versions:
 
-- a **native macOS app** (Swift, SceneKit/Metal, MetalFX) with volumetric clouds, atmospheric scattering,
-  a procedurally generated island and full **PS5 DualSense** support (adaptive triggers, haptics, light bar);
-- a **browser version** (three.js) that runs anywhere.
+- a **native macOS app** (Swift, SceneKit/Metal, MetalFX) that flies over the **real Bernese Oberland** — Meiringen air
+  base, Lake Brienz, Eiger, Mönch and Jungfrau — built from Swiss federal lidar terrain and aerial photography, under a
+  photographed sky, with full **PS5 DualSense** support (adaptive triggers, haptics, light bar);
+- a **browser version** (three.js) that runs anywhere (still on the original procedural island).
 
 No OpenVSP install is needed: a small Python converter rebuilds the aircraft from the `.vsp3` file itself.
 
-![Backlit volumetric clouds, sun haze and lens flare](docs/aaa_sun.jpg)
+![Over Lake Brienz](docs/real_lake.jpg)
 
 | | |
 |---|---|
-| ![Farmland valley](docs/native_valley.jpg) | ![Town](docs/native_town.jpg) |
+| ![Runway 28 at Meiringen](docs/real_runway.jpg) | ![Brienz and the Brienzer Rothorn](docs/real_town.jpg) |
+| ![Glaciers above Grindelwald](docs/real_glacier.jpg) | ![Eiger north face](docs/real_eiger.jpg) |
+| ![Jungfrau above the Lauterbrunnen valley](docs/real_jungfrau.jpg) | ![The Bernese Alps from 3,000 m](docs/real_alps.jpg) |
+
+All of these are unretouched frames from the app (`tools/shots.sh`).
 
 ---
 
 ## Native macOS app
 
-**Requirements:** macOS 14+, Apple Silicon, Swift toolchain (Xcode *or* just the Command Line Tools).
+**Requirements:** macOS 14+, Apple Silicon with 16 GB of memory (the scenery takes about 4 GB while running), Swift toolchain
+(Xcode *or* just the Command Line Tools).
+To build the scenery once: [uv](https://docs.astral.sh/uv/), git, cmake and Blender on the `PATH`, ~6 GB of disk, 30–40 minutes.
 
 ```bash
+tools/world/build.sh      # once: downloads the open geodata and builds native/Resources/world (~1.6 GB)
 cd native
 ./build_app.sh            # builds native/build/MANTIS.app
 open build/MANTIS.app
@@ -31,14 +39,22 @@ open build/MANTIS.app
 - **Aircraft:** 458k-triangle mesh rebuilt from the VSP file, 8K tri-planar livery with engraved panel lines and
   rivets, hinged control surfaces, landing gear that folds on real hinges into bays with sequenced doors,
   four releasable stores (drop → wings unfold → motor lights → smoke trail).
-- **World:** 44 km island with LOD terrain and per-pixel detail (farmland with furrows and hedgerows, forest canopy,
-  rock strata, snow, beaches), 120k trees with wind sway, towns with streets and roads, moving cars and boats,
-  coastal water with depth colour and shoreline foam, an airfield with props.
-- **Rendering:** raymarched volumetric cumulus (self-shadowing, silver lining, ground shadows that match),
-  per-pixel atmospheric scattering (height fog, blue aerial perspective, warm sun haze), PBR + image-based
-  lighting, cascaded shadows, HDR bloom, SSAO, motion blur, lens flare, depth of field on cinematic cameras.
-  The 3D view renders at 60 % internal resolution and is upscaled with **MetalFX** (`MANTIS_RENDER_SCALE=0.8`
-  for more sharpness, lower for more speed).
+- **World:** 524 km of real terrain around the real runway 10/28 of Meiringen air base (LSMM).
+  - *Terrain:* swissALTI3D lidar over the 41 km core (10 m mesh, 2 m and 5 m normal maps), Copernicus DEM beyond; the
+    mesh is displaced on the GPU and sinks behind the horizon with the earth's curvature.
+  - *Imagery:* SWISSIMAGE aerial photos — 0.25 m at the base, 1 m within 8 km, 2.5 m over the Oberland, 10 m over central
+    Switzerland (plus 1 m around Grindelwald–Jungfrau and Interlaken) — and Sentinel-2 beyond. Their baked shading is divided out again so the scene's own light models the relief.
+  - *Nature:* trees stand where the national lidar vegetation-height model says they do (species by altitude), drawn as
+    lit impostors baked in Blender from scanned trees; lakes mirror the sky and the mountains (ray-marched over the height
+    grid) with wind waves and calm slicks; scanned grass, forest floor, rock, snow and asphalt detail near the camera,
+    tri-planar rock on cliffs.
+  - *Built:* 46,000 buildings from OpenStreetMap footprints with gabled roofs coloured from the aerial photo, procedural
+    windows and shutters; the runway's real markings redrawn crisp from the 0.25 m photo.
+- **Rendering:** a photographed HDR sky as sky dome and image-based light, sun and sky strength measured from it;
+  two-layer aerial perspective (Rayleigh + valley haze) that fades terrain into the photographed horizon; terrain shadows
+  and sky visibility baked for the fixed sun; cloud shadows; PBR, cascaded shadows, HDR bloom, SSAO, motion blur, film grade,
+  depth of field on cinematic cameras. The 3D view renders at 60 % internal resolution and is upscaled with **MetalFX**
+  (`MANTIS_RENDER_SCALE=0.8` for more sharpness, lower for more speed). About 70 fps on an M1 Pro at 3024×1898.
 
 ### Controls
 
@@ -59,6 +75,8 @@ open build/MANTIS.app
 
 Pair the DualSense in **System Settings → Bluetooth** (hold PS + Create until the light bar flashes).
 The app declares the games category, so macOS Game Mode lowers Bluetooth latency in full screen.
+
+You start on runway 28 facing the lake. The valley is narrow and the walls are 2,000 m high — climb straight ahead over the water.
 
 ### Flight dynamics
 Six-degree-of-freedom rigid body (Euler's equations with gyroscopic coupling), lift/drag with stall and
@@ -89,11 +107,43 @@ python3 tools/serve.py 8765
 ```
 then open <http://localhost:8765>. Needs internet for three.js from a CDN. Same keyboard controls; the Gamepad
 API works with most controllers. `__sim.recordCinematic()` in the console renders a 50 s MP4 with music into
-`renders/`.
+`renders/`. The browser version still flies over the procedural island, not the real scenery.
 
 ---
 
-## Asset pipeline
+## Scenery pipeline
+
+```
+swisstopo / FOEN / Copernicus / Sentinel-2 / OpenStreetMap / Poly Haven
+        │  tools/world/fetch.py, osm.py            (raw downloads → worldcache/, ~4 GB)
+        ▼
+tools/world/build.py   heights (hC/hD/hE), normal maps, baked sun shadow + sky visibility, lake masks,
+                       vegetation heights, orthophoto pyramid oA…oE (ASTC), wave field, runway paint mask
+tools/world/sky.py     sky dome (ASTC HDR), lighting environment, measured sun / sky / horizon colours
+tools/world/trees.py   Blender renders 8 × 4 views of each tree (bake_trees.py) → colour + normal atlases
+tools/world/details.py ground detail scans          tools/world/buildings.py  houses from footprints
+        ▼
+native/Resources/world/   (~1.6 GB, not in the repository)
+```
+
+The sim frame is the Swiss LV95 grid moved to the runway midpoint (x east, z south, y metres above sea level), so headings
+on the HUD are true headings. The sun is fixed at azimuth 160°, elevation 48°: the elevation of the photographed sky and
+close to the sun in the aerial photos, so the shadows already in the photos agree with the scene's light.
+
+Useful switches: `MANTIS_TREE_RADIUS` (metres, default 3400), `MANTIS_HAZE` (ground extinction per metre, default 2.6e-5),
+`MANTIS_EV`, `MANTIS_NO_TREES`, `MANTIS_NO_BUILDINGS`, `MANTIS_NO_GRADE`, `MANTIS_VOLCLOUDS=1` (the older ray-marched cloud slab).
+
+Headless stills, the standard test views and a frame-time benchmark:
+
+```bash
+MANTIS_RESOURCES=native/Resources native/.build/release/MantisSim --snapshot out.png --at -9000,2200,500,250 --cam 1
+tools/shots.sh /tmp/shots                # ground, air, valley, lake, high, eiger, town, low, close, village → contact sheet
+MANTIS_RESOURCES=native/Resources native/.build/release/MantisSim --bench
+```
+
+(`--at` is x, z, height above ground and true heading; the Eiger is at about −7800, 18500.)
+
+## Aircraft pipeline
 
 ```
 data/MT4.vsp3 ──vsp2mesh.py──▶ model.js ──gearfit.py──▶ model.js (+ gear hinges)
@@ -119,12 +169,20 @@ MANTIS_DETAIL=2 python3 tools/vsp2mesh.py data/MT4.vsp3 /tmp/hd.js && python3 to
 The livery textures come from the painter in `index.html` (`__sim.exportLivery(2)` in the browser console, served by
 `tools/serve.py`, then convert the colour PNGs to JPEG).
 
-Headless stills from the native app:
+## Data and credits
 
-```bash
-MANTIS_RESOURCES=native/Resources native/.build/release/MantisSim --snapshot out.png --at 2000,1500,260,200 --cam 1
-```
+The scenery is built on your machine from open data; none of it is redistributed in this repository.
+
+- Terrain and aerial photos: **swissALTI3D** and **SWISSIMAGE**, © Federal Office of Topography swisstopo (open government data).
+- Vegetation height model: Swiss National Forest Inventory (NFI) / Federal Office for the Environment FOEN.
+- Terrain beyond the core: **Copernicus DEM** GLO-30 / GLO-90, © DLR e.V. 2010–2014 and © Airbus Defence and Space GmbH
+  2014–2018, provided under COPERNICUS by the European Union and ESA; all rights reserved.
+- Far imagery: **Sentinel-2 cloudless** 2016 by EOX IT Services GmbH (contains modified Copernicus Sentinel data 2016), CC BY 4.0.
+- Buildings: © **OpenStreetMap** contributors, ODbL.
+- Sky, trees and surface scans: [Poly Haven](https://polyhaven.com), CC0 — `kloofendal_48d_partly_cloudy_puresky`,
+  `fir_tree_01`, `tree_small_02`, `leafy_grass`, `forrest_ground_01`, `rock_face_03`, `asphalt_02`, `snow_02`.
+- Texture compression: ARM `astcenc` (Apache-2.0), built by `tools/world/build.sh`.
 
 ## License
 
-[MIT](LICENSE)
+[MIT](LICENSE) for the code in this repository. The data sources above keep their own terms.

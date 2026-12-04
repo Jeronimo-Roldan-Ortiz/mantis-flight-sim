@@ -11,9 +11,9 @@ struct PilotInput {
 }
 
 final class SimState {
-    var pos = SIMD3<Float>(0, Terrain.runwayElev + 1.43, Terrain.rwZ1 - 80)
+    var pos = Terrain.startPos
     var vel = SIMD3<Float>.zero
-    var q = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
+    var q = Terrain.startQ
     var w = SIMD3<Float>.zero
     var throttle: Float = 0, park = true, gear: Float = 1, gearCmd: Float = 1, flaps: Float = 0, flapCmd = 1
     var trim: Float = 0.012, brake: Float = 0
@@ -26,7 +26,7 @@ final class SimState {
     var events: [String] = []                // one-shot events for haptics / audio ("gearLock", "touchdown", "release", "crash")
 
     func reset() {
-        pos = SIMD3(0, Terrain.runwayElev + 1.43, Terrain.rwZ1 - 80); vel = .zero; q = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1); w = .zero
+        pos = Terrain.startPos; vel = .zero; q = Terrain.startQ; w = .zero
         throttle = 0; park = true; gear = 1; gearCmd = 1; flaps = 0; flapCmd = 1; trim = 0.012; brake = 0
         ail = 0; ele = 0; rud = 0; da = 0; de = 0; dr = 0; pitchInt = 0; yawHP = 0; crashed = false; crashT = 0; g = 1; onGround = true
     }
