@@ -41,7 +41,7 @@ final class Game: NSObject, SCNSceneRendererDelegate {
         st.reset(); fm.mass = fm.mass0; aircraft.resetStores(); boom.isHidden = true
         boom.particleSystems?.forEach { $0.reset() }
         aircraft.root.isHidden = false
-        rig.dir = SIMD3(0, 0, -1)
+        rig.dir = Terrain.rwDir
         tick(dt: 0, now: 0)
     }
 
@@ -126,8 +126,9 @@ final class Game: NSObject, SCNSceneRendererDelegate {
         aircraft.update(st: st, dt: st.paused ? 0 : dt, time: st.time)
         rig.update(st, dt: dt, look: look, mouse: mouse, scroll: scroll)
         world.sun.simdPosition = st.pos
-        world.scenery.update(dt: st.paused ? 0 : dt)
+        world.scenery.update(dt: st.paused ? 0 : dt, camera: rig.node.simdWorldPosition)
         world.clouds.update(camera: rig.node.simdWorldPosition)
+        world.dome.node.simdPosition = rig.node.simdWorldPosition
         // feedback
         if let input {
             fbT += dt
@@ -185,7 +186,7 @@ final class Game: NSObject, SCNSceneRendererDelegate {
             let midC = VolumeClouds.base + VolumeClouds.thick * 0.3
             if occ > 0 && camP.y < midC {
                 let p = camP + sun * ((midC - camP.y) / sun.y)
-                occ *= 1 - smoothf(0.45, 0.85, WorldMap.coverAt(p.x, p.z))
+                occ *= 1 - smoothf(0.45, 0.85, CloudCover.at(p.x, p.z))
             }
             s.sunI = occ
         }
@@ -227,6 +228,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         do { game = try Game(interactive: true) } catch {
             let a = NSAlert(); a.messageText = "Could not load the MANTIS model"; a.informativeText = "\(error)"; a.runModal(); NSApp.terminate(nil); return
         }
+        if ProcessInfo.processInfo.environment["MANTIS_DEMO"] == "air" {          // start in the air over the lake (self-test / attract mode)
+            let st = game.st
+            st.pos = Terrain.rw(Terrain.rwLen + 1500, 0, up: 450); st.vel = Terrain.rwDir * 130; st.throttle = 0.62; st.park = false
+            st.gear = 0; st.gearCmd = 0; st.flapCmd = 0; st.flaps = 0; st.onGround = false
+        }
         let frame = NSRect(x: 0, y: 0, width: 1600, height: 1000)
         window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.title = "MANTIS"
@@ -264,13 +270,13 @@ func runSnapshot(_ args: [String]) {
     let wh = (arg("--size") ?? "1600x900").split(separator: "x").compactMap { Double($0) }
     do {
         let t0 = Date()
+        Vegetation.synchronous = true
         let game = try Game(interactive: false)
-        for t in WorldMap.towns { print("town at \(Int(t.c.x)),\(Int(t.c.y)) r=\(Int(t.r))") }
         print("scene built in \(String(format: "%.2f", Date().timeIntervalSince(t0))) s")
         let st = game.st
         switch scenario {
         case "air", "gear", "release":
-            st.pos = SIMD3(0, 650, -3500); st.vel = SIMD3(0, 0, -135); st.throttle = 0.62; st.park = false
+            st.pos = Terrain.rw(Terrain.rwLen + 3500, 0, up: 700); st.vel = Terrain.rwDir * 135; st.throttle = 0.62; st.park = false
             st.gear = scenario == "gear" ? 0.5 : 0; st.gearCmd = st.gear; st.flapCmd = 0; st.flaps = 0; st.onGround = false
         case "takeoff":
             st.park = false; st.throttle = 1
@@ -311,13 +317,65 @@ func runSnapshot(_ args: [String]) {
     } catch { print("error: \(error)"); exit(1) }
 }
 
+// MARK: - headless benchmark: fly the take-off valley and time frames at the app's internal resolution
+//   MantisSim --bench [--size 1814x1134] [--frames 400]
+
+func runBench(_ args: [String]) {
+    func arg(_ k: String) -> String? { args.firstIndex(of: k).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
+    let wh = (arg("--size") ?? "1814x1134").split(separator: "x").compactMap { Int($0) }
+    let frames = Int(arg("--frames") ?? "400") ?? 400
+    do {
+        let game = try Game(interactive: false)
+        let st = game.st
+        st.pos = Terrain.rw(-800, 0, up: 250); st.vel = Terrain.rwDir * 125; st.throttle = 0.6; st.park = false
+        st.gear = 0; st.gearCmd = 0; st.flapCmd = 0; st.flaps = 0; st.onGround = false
+        if let at = arg("--at") {
+            let v = at.split(separator: ",").compactMap { Float($0) }
+            let hd = (v.count > 3 ? v[3] : 0) * DEG
+            st.pos = SIMD3(v[0], Terrain.surface(v[0], v[1]) + v[2], v[1]); st.vel = SIMD3(sin(hd), 0, -cos(hd)) * 125
+            st.q = simd_quatf(angle: -hd, axis: SIMD3(0, 1, 0))
+        }
+        let dev = GPUTex.device
+        let r = SCNRenderer(device: dev, options: nil)
+        r.scene = game.scene; r.pointOfView = game.rig.node
+        let cd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .bgra8Unorm_srgb, width: wh[0], height: wh[1], mipmapped: false)
+        cd.usage = [.renderTarget, .shaderRead]; cd.storageMode = .private
+        let color = dev.makeTexture(descriptor: cd)!
+        let dd = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .depth32Float_stencil8, width: wh[0], height: wh[1], mipmapped: false)
+        dd.usage = [.renderTarget]; dd.storageMode = .private
+        let depth = dev.makeTexture(descriptor: dd)!
+        var cpu = [Double](), gpu = [Double](), tick = [Double]()
+        for i in 0..<(frames + 150) {
+            let t = Double(i) / 60
+            let a = CACurrentMediaTime()
+            game.tick(dt: 1 / 60, now: t)
+            let b = CACurrentMediaTime()
+            let pass = MTLRenderPassDescriptor()
+            pass.colorAttachments[0].texture = color; pass.colorAttachments[0].loadAction = .clear; pass.colorAttachments[0].storeAction = .store
+            pass.depthAttachment.texture = depth; pass.depthAttachment.loadAction = .clear; pass.depthAttachment.storeAction = .dontCare; pass.depthAttachment.clearDepth = 1
+            pass.stencilAttachment.texture = depth; pass.stencilAttachment.loadAction = .clear; pass.stencilAttachment.storeAction = .dontCare
+            let cb = GPUTex.queue.makeCommandBuffer()!
+            r.render(atTime: t, viewport: CGRect(x: 0, y: 0, width: wh[0], height: wh[1]), commandBuffer: cb, passDescriptor: pass)
+            cb.commit(); cb.waitUntilCompleted()
+            let c = CACurrentMediaTime()
+            if i >= 150 { tick.append(b - a); cpu.append(c - a); gpu.append(cb.gpuEndTime - cb.gpuStartTime) }
+        }
+        func stat(_ v: [Double]) -> String { let s = v.sorted(); return String(format: "avg %.2f  p50 %.2f  p95 %.2f  max %.2f ms", v.reduce(0, +) / Double(v.count) * 1000, s[s.count / 2] * 1000, s[Int(Double(s.count) * 0.95)] * 1000, s.last! * 1000) }
+        print("bench \(wh[0])x\(wh[1]), \(frames) frames, trees \(game.world.scenery.vegetation.treeCount)")
+        print("  frame (cpu+gpu, serial): \(stat(cpu))   → \(String(format: "%.0f", Double(cpu.count) / cpu.reduce(0, +))) fps")
+        print("  gpu:   \(stat(gpu))")
+        print("  tick:  \(stat(tick))")
+        exit(0)
+    } catch { print("error: \(error)"); exit(1) }
+}
+
 func runFDMTest(_ direct: Bool) {
     // headless handling check: trimmed cruise, then stick steps; prints the responses
     Terrain.build()
     let fm = FlightModel(), st = SimState()
     fm.gearContacts = []
     func reset() {
-        st.reset(); st.pos = SIMD3(0, 1500, -3000); st.vel = SIMD3(0, 0, -130); st.gear = 0; st.gearCmd = 0
+        st.reset(); st.pos = SIMD3(0, 5000, -3000); st.vel = SIMD3(0, 0, -130); st.gear = 0; st.gearCmd = 0
         st.flapCmd = 0; st.flaps = 0; st.throttle = 0.55; st.park = false; st.onGround = false; st.sas = !direct
         st.q = simd_quatf(angle: 2.2 * DEG, axis: SIMD3(1, 0, 0))
         st.vel = st.q.act(SIMD3(0, 0, -130)) * 1
@@ -347,7 +405,10 @@ func runFDMTest(_ direct: Bool) {
 
 let args = CommandLine.arguments
 if args.contains("--fdmtest") { runFDMTest(args.contains("--direct")) }
-if args.contains("--snapshot") {
+if args.contains("--bench") {
+    _ = NSApplication.shared
+    runBench(args)
+} else if args.contains("--snapshot") {
     _ = NSApplication.shared
     runSnapshot(args)
 } else {

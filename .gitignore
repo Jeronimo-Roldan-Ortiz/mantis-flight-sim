@@ -9,3 +9,11 @@ renders/
 
 # macOS
 .DS_Store
+
+# real-world scenery: raw downloads and built assets (run tools/world/build.sh)
+worldcache/
+native/Resources/world/
+tools/world/.venv/
+tools/world/bin/
+__pycache__/
+progress/

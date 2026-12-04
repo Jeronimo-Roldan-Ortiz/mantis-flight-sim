@@ -1,4 +1,5 @@
 import Foundation
+import AppKit
 import SceneKit
 import simd
 
@@ -16,28 +17,50 @@ final class CameraRig {
     init() {
         cam.fieldOfView = 55
         cam.zNear = 0.3
-        cam.zFar = 140000
+        cam.zFar = 420000
         cam.automaticallyAdjustsZRange = false
         cam.wantsHDR = true
         cam.wantsExposureAdaptation = false
-        cam.exposureOffset = -0.35
-        cam.whitePoint = 1.1
-        cam.bloomIntensity = 0.55
-        cam.bloomThreshold = 0.92
-        cam.bloomBlurRadius = 12
-        cam.screenSpaceAmbientOcclusionIntensity = 1.3
+        let env = ProcessInfo.processInfo.environment
+        func ev(_ k: String, _ d: CGFloat) -> CGFloat { CGFloat(Double(env[k] ?? "") ?? Double(d)) }
+        cam.exposureOffset = ev("MANTIS_EV", 1.35)
+        cam.whitePoint = ev("MANTIS_WP", 1.3)
+        cam.bloomIntensity = ev("MANTIS_BLOOM", 0.35)
+        cam.bloomThreshold = 1.0
+        cam.bloomBlurRadius = 14
+        cam.screenSpaceAmbientOcclusionIntensity = 1.0
         cam.screenSpaceAmbientOcclusionRadius = 0.7
         cam.screenSpaceAmbientOcclusionBias = 0.05
         cam.screenSpaceAmbientOcclusionDepthThreshold = 0.25
         cam.screenSpaceAmbientOcclusionNormalThreshold = 0.25
-        cam.motionBlurIntensity = 0.32
-        cam.vignettingIntensity = 0.5
-        cam.vignettingPower = 0.75
-        cam.colorFringeStrength = 0.35
-        cam.colorFringeIntensity = 0.5
-        cam.saturation = 1.08
-        cam.contrast = 0.08
+        cam.motionBlurIntensity = env["MANTIS_STILL"] != nil ? 0 : 0.3
+        cam.vignettingIntensity = 0.3
+        cam.vignettingPower = 0.8
+        cam.saturation = ev("MANTIS_SAT", 0.98)
+        cam.contrast = ev("MANTIS_CONTRAST", 0.04)
+        if env["MANTIS_NO_GRADE"] == nil { cam.colorGrading.contents = CameraRig.gradeLUT() }
         node.camera = cam
+    }
+
+    /// 16x16x16 colour-grading table (horizontal strip): a gentle film curve — deeper shadows, a soft shoulder, slightly
+    /// warm highlights and cool shadows — applied by SceneKit after tone mapping
+    static func gradeLUT() -> NSImage {
+        let n = 16
+        var px = [UInt8](repeating: 255, count: n * n * n * 4)
+        func curve(_ x: Float) -> Float { let s = x * x * (3 - 2 * x); return x + (s - x) * 0.08 }
+        for b in 0..<n { for g in 0..<n { for r in 0..<n {
+            var c = SIMD3<Float>(Float(r), Float(g), Float(b)) / Float(n - 1)
+            let l = simd_dot(c, SIMD3(0.2126, 0.7152, 0.0722))
+            c = SIMD3(curve(c.x), curve(c.y), curve(c.z))
+            c += SIMD3(0.018, 0.004, -0.02) * l * l + SIMD3(-0.008, 0.0, 0.014) * (1 - l) * (1 - l)
+            let l2 = simd_dot(c, SIMD3(0.2126, 0.7152, 0.0722))
+            c = SIMD3(repeating: l2) + (c - SIMD3(repeating: l2)) * 1.06
+            let k = ((g * n) * n + b * n + r) * 4          // slice b laid out along x
+            px[k] = UInt8(clampf(c.x, 0, 1) * 255 + 0.5); px[k + 1] = UInt8(clampf(c.y, 0, 1) * 255 + 0.5); px[k + 2] = UInt8(clampf(c.z, 0, 1) * 255 + 0.5)
+        } } }
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(data: &px, width: n * n, height: n, bitsPerComponent: 8, bytesPerRow: n * n * 4, space: cs, bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+        return NSImage(cgImage: ctx.makeImage()!, size: NSSize(width: n * n, height: n))
     }
 
     func cycle(_ st: SimState) {
@@ -88,7 +111,7 @@ final class CameraRig {
             node.simdLook(at: P, up: SIMD3(0, 1, 0), localFront: SIMD3(0, 0, -1))
             fov = clampf(1800 / simd_distance(flyby, P), 10, 60)
         default:
-            node.simdPosition = SIMD3(-120, Terrain.runwayElev + 34, 260)
+            node.simdPosition = Terrain.rw(Terrain.rwLen * 0.45, 170, up: 28)
             node.simdLook(at: P, up: SIMD3(0, 1, 0), localFront: SIMD3(0, 0, -1))
             fov = clampf(2400 / simd_distance(node.simdPosition, P), 4, 60)
         }

@@ -7,29 +7,37 @@ import simd
 /// and forward Mie scattering that warms the haze toward the sun.
 enum Atmosphere {
     static var sun = simd_normalize(SIMD3<Float>(0.60, 0.43, -0.67))
-    static let hazeBlue = SIMD3<Float>(0.46, 0.58, 0.74)
-    static let hazeSun = SIMD3<Float>(1.05, 0.86, 0.62)
 
     static func f(_ v: Float) -> String { String(format: "%.5f", v) }
     static func v3(_ v: SIMD3<Float>) -> String { "float3(\(f(v.x)), \(f(v.y)), \(f(v.z)))" }
 
-    /// shared haze maths: given camera, world position → (transmittance, inscatter colour)
-    static var hazeFunc: String { """
+    /// shared haze maths: given camera, world position → (transmittance, in-scattered light).
+    /// Two exponential layers: Rayleigh (8 km scale height, blue) and valley haze (1.2 km, takes the colour the photographed
+    /// sky has at the horizon in that direction, so distant mountains melt into the real sky).
+    static var hazeFunc: String { Sky.horizonFunc + """
+
     float3 atmoHaze(float3 cam, float3 wpos, thread float3 &T) {
         float3 rd = wpos - cam;
         float dist = max(length(rd), 0.01);
         rd /= dist;
-        const float H = 1150.0;
-        float h0 = max(cam.y, -30.0), h1 = max(wpos.y, -30.0);
-        float e0 = exp(-h0 / H), e1 = exp(-h1 / H), dh = h1 - h0;
-        float integ = abs(dh) > 0.5 ? dist * H * (e0 - e1) / dh : dist * e0;
-        float3 beta = float3(0.62, 0.80, 1.18) * 2.4e-5;
-        T = exp(-beta * integ - 2.5e-6 * dist);
-        float mu = max(dot(rd, \(v3(sun))), 0.0);
-        float mie = pow(mu, 8.0) * 0.55 + pow(mu, 48.0) * 0.6;
-        return mix(\(v3(hazeBlue)), \(v3(hazeSun)), saturate(mie));
+        float h0 = max(cam.y, 0.0), h1 = max(wpos.y, 0.0), dh = h1 - h0;
+        const float HR = 8000.0, HM = 1250.0;
+        float iR = abs(dh) > 0.5 ? dist * HR * (exp(-h0 / HR) - exp(-h1 / HR)) / dh : dist * exp(-h0 / HR);
+        float iM = abs(dh) > 0.5 ? dist * HM * (exp(-h0 / HM) - exp(-h1 / HM)) / dh : dist * exp(-h0 / HM);
+        float3 tauR = float3(5.8e-6, 13.5e-6, 33.1e-6) * iR;
+        float3 tauM = float3(\(f(mie * 1e5))e-5) * iM;
+        T = exp(-tauR - tauM);
+        float3 hor = skyHorizon(atan2(rd.x, -rd.z));
+        float mu = dot(rd, \(v3(sun)));
+        // thin air scatters blue; over long paths that blue saturates into the pale colour the real sky has at the horizon
+        float3 cR = mix(\(v3(Sky.zenith)) * (1.25 + 0.6 * mu * mu), hor, 1.0 - exp(-tauR.g * 2.2));
+        float3 cM = hor * mix(0.8, 1.0, smoothstep(-0.35, 0.02, rd.y)) * (1.0 + 0.35 * pow(max(mu, 0.0), 6.0));
+        float3 c = (tauR * cR + tauM * cM) / max(tauR + tauM, float3(1e-9));
+        return c;
     }
     """ }
+    /// ground-level extinction of the haze layer (per metre): ~70 km visual range in the valleys, clear air above
+    static let mie: Float = Float(ProcessInfo.processInfo.environment["MANTIS_HAZE"] ?? "") ?? 2.6e-5
 
     static var fragment: String { hazeFunc + """
 
@@ -41,31 +49,34 @@ enum Atmosphere {
     _output.color.rgb = _output.color.rgb * T + hz * (1.0 - T) * _output.color.a;
     """ }
 
+    static func apply(materials: [SCNMaterial], skipConstant: Bool = true) {
+        let src = fragment
+        for m in materials {
+            if m.blendMode == .add { continue }
+            if skipConstant && m.lightingModel == .constant { continue }
+            var mods = m.shaderModifiers ?? [:]
+            if mods[.fragment] != nil { continue }
+            mods[.fragment] = src
+            m.shaderModifiers = mods
+        }
+    }
+
     /// add the atmosphere to every material under `node` (including LOD geometries)
     static func apply(to node: SCNNode, skipConstant: Bool = true) {
-        let src = fragment
-        var seen = Set<ObjectIdentifier>()
+        var seen = Set<ObjectIdentifier>(), list: [SCNMaterial] = []
         func doGeo(_ g: SCNGeometry?) {
             guard let g else { return }
-            for m in g.materials {
-                let id = ObjectIdentifier(m)
-                if seen.contains(id) { continue }; seen.insert(id)
-                if m.blendMode == .add { continue }
-                if skipConstant && m.lightingModel == .constant { continue }
-                var mods = m.shaderModifiers ?? [:]
-                if mods[.fragment] != nil { continue }
-                mods[.fragment] = src
-                m.shaderModifiers = mods
-            }
+            for m in g.materials where !seen.contains(ObjectIdentifier(m)) { seen.insert(ObjectIdentifier(m)); list.append(m) }
             g.levelsOfDetail?.forEach { doGeo($0.geometry) }
         }
         node.enumerateHierarchy { n, _ in doGeo(n.geometry) }
+        apply(materials: list, skipConstant: skipConstant)
     }
 }
 
 /// Raymarched volumetric cumulus in a slab, coverage from the same map that drives the ground shadows.
 final class VolumeClouds {
-    static let base: Float = 1950, thick: Float = 1500
+    static let base: Float = 3300, thick: Float = 1800
     let front = SCNNode(), back = SCNNode()
 
     static var shader: String {
@@ -95,7 +106,6 @@ final class VolumeClouds {
         #pragma transparent
         #pragma arguments
         texture2d<float> cloudMap;
-        texture2d<float> detailTex;
         texture3d<float> noise3;
         float cloudSize;
         float cloudOffX;
@@ -160,8 +170,8 @@ final class VolumeClouds {
         """
     }
 
-    init(cloudMap: MTLTexture, detail: MTLTexture) {
-        let box = SCNBox(width: 76000, height: CGFloat(VolumeClouds.thick), length: 76000, chamferRadius: 0)
+    init(cloudMap: MTLTexture) {
+        let box = SCNBox(width: CGFloat(CloudCover.size), height: CGFloat(VolumeClouds.thick), length: CGFloat(CloudCover.size), chamferRadius: 0)
         let m = SCNMaterial()
         m.lightingModel = .constant
         m.diffuse.contents = NSColor.white
@@ -171,13 +181,12 @@ final class VolumeClouds {
         m.shaderModifiers = [.fragment: VolumeClouds.shader]
         func tp(_ t: MTLTexture) -> SCNMaterialProperty { let p = SCNMaterialProperty(contents: t); p.mipFilter = .linear; return p }
         m.setValue(tp(cloudMap), forKey: "cloudMap")
-        m.setValue(tp(detail), forKey: "detailTex")
         m.setValue(tp(VolumeClouds.noiseTexture()), forKey: "noise3")
-        for (k, v) in [("cloudSize", WorldMap.coverSize), ("cloudOffX", WorldMap.coverOffX), ("cloudOffZ", WorldMap.coverOffZ)] { m.setValue(NSNumber(value: v), forKey: k) }
+        for (k, v) in [("cloudSize", CloudCover.size), ("cloudOffX", CloudCover.offX), ("cloudOffZ", CloudCover.offZ)] { m.setValue(NSNumber(value: v), forKey: k) }
         m.isDoubleSided = true
         let g = box.copy() as! SCNGeometry; g.materials = [m]
         front.geometry = g
-        front.simdPosition = SIMD3(0, VolumeClouds.base + VolumeClouds.thick / 2, -1000)
+        front.simdPosition = SIMD3(CloudCover.offX + CloudCover.size / 2, VolumeClouds.base + VolumeClouds.thick / 2, CloudCover.offZ + CloudCover.size / 2)
         front.castsShadow = false
         front.renderingOrder = 20
         back.isHidden = true

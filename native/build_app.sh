@@ -11,10 +11,13 @@ rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 cp .build/release/MantisSim "$APP/Contents/MacOS/MantisSim"
 cp Resources/mantis.bin Resources/mantis.json Resources/livery_meta.json Resources/livery_*.jpg Resources/livery_*.png "$APP/Contents/Resources/"
+# real-world scenery (built by tools/world/build.sh); cloned, so it takes no extra space on APFS
+[ -f Resources/world/world.json ] || { echo "scenery missing: run tools/world/build.sh first"; exit 1; }
+cp -cR Resources/world "$APP/Contents/Resources/world"
 
 if [[ "${1:-}" == "--icon" || ! -f Resources/AppIcon.icns ]]; then
   T=$(mktemp -d)
-  MANTIS_RESOURCES="$PWD/Resources" .build/release/MantisSim --snapshot "$T/icon.png" --scenario air --cam 1 --yaw 0.85 --pitch 0.38 --dist 13 --seconds 1 --size 1024x1024 >/dev/null
+  MANTIS_RESOURCES="$PWD/Resources" MANTIS_STILL=1 .build/release/MantisSim --snapshot "$T/icon.png" --scenario air --cam 1 --yaw 0.85 --pitch 0.38 --dist 13 --seconds 1 --size 1024x1024 >/dev/null
   mkdir -p "$T/AppIcon.iconset"
   for s in 16 32 128 256 512; do
     sips -z $s $s "$T/icon.png" --out "$T/AppIcon.iconset/icon_${s}x${s}.png" >/dev/null

@@ -289,9 +289,9 @@ final class Aircraft {
             let n = SCNNode(geometry: pl); n.constraints = [SCNBillboardConstraint()]; n.simdPosition = p; n.castsShadow = false
             root.addChildNode(n); return n
         }
-        navR = nav(tipR, NSColor(calibratedRed: 0.3, green: 1, blue: 0.4, alpha: 1), 0.45)
-        navL = nav(tipL, NSColor(calibratedRed: 1, green: 0.25, blue: 0.2, alpha: 1), 0.45)
-        strobe = nav(hull.last ?? .zero, .white, 1.2)
+        navR = nav(tipR, NSColor(calibratedRed: 0.15, green: 0.6, blue: 0.22, alpha: 1), 0.22)
+        navL = nav(tipL, NSColor(calibratedRed: 0.6, green: 0.12, blue: 0.1, alpha: 1), 0.22)
+        strobe = nav(hull.last ?? .zero, NSColor(white: 0.8, alpha: 1), 0.7)
 
         for (ps, tip) in [(vortexR, tipR), (vortexL, tipL)] {
             ps.particleImage = Tex.soft
@@ -339,8 +339,8 @@ final class Aircraft {
         let open = smoothf(GEAR_DOORS_OPEN.0, GEAR_DOORS_OPEN.1, st.gear) * (1 - smoothf(GEAR_DOORS_CLOSE.0, GEAR_DOORS_CLOSE.1, st.gear))
         for d in doors { d.pivot.simdOrientation = simd_quatf(angle: d.sign * d.maxAngle * smoothf(0, 1, open), axis: d.axis) }
         let thr = st.crashed ? 0 : st.throttle
-        exhaust.opacity = CGFloat(0.25 + 0.6 * thr); exhaust.simdScale = SIMD3(repeating: 0.6 + 0.6 * thr)
-        (heat.geometry?.firstMaterial)?.emission.intensity = CGFloat(0.4 + 2.2 * thr)
+        exhaust.opacity = CGFloat(max(0, thr - 0.82) * 1.6); exhaust.simdScale = SIMD3(repeating: 0.45 + 0.4 * thr)     // only a hint of flame near full power
+        (heat.geometry?.firstMaterial)?.emission.intensity = CGFloat(0.03 + 0.5 * thr * thr)
         strobe.isHidden = fmodf(time, 1.2) > 0.08
         let vort = st.g > 3.2 && !st.onGround ? (st.g - 3.2) * 260 : 0
         vortexR.birthRate = CGFloat(vort); vortexL.birthRate = CGFloat(vort)
