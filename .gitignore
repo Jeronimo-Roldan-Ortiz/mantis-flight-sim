@@ -1,0 +1,11 @@
+# build output
+native/.build/
+native/build/
+*.app/
+
+# local renders / scratch
+renders/
+*.mp4
+
+# macOS
+.DS_Store
