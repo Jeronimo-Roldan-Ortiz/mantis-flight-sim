@@ -163,7 +163,7 @@ final class InputManager {
     }
     func feedback(st: SimState) {
         guard let c = controller, !idle else { return }
-        let stall = abs(st.alpha) > 15 * DEG * 0.92 && !st.onGround && simd_length(st.vel) > 5
+        let stall = abs(st.alpha) > st.aStall - 1.5 * DEG && !st.onGround && simd_length(st.vel) > 5
         // light bar: green gear down, amber in transit, cool white gear up, red flashing stall / crash
         let col: (Float, Float, Float)
         if st.crashed { col = (1, 0.05, 0.02) }
@@ -233,7 +233,7 @@ final class PadHaptics {
         let V = simd_length(st.vel)
         var i: Float = 0, s: Float = 0.2
         if st.onGround && !st.crashed { i = max(i, 0.08 + min(V / 70, 1) * 0.45); s = 0.15 + min(V / 70, 1) * 0.3 }
-        let stall = smoothf(13 * DEG, 17 * DEG, abs(st.alpha)) * (st.onGround ? 0 : 1)
+        let stall = smoothf(st.aStall - 3 * DEG, st.aStall + 1.5 * DEG, abs(st.alpha)) * (st.onGround ? 0 : 1)
         if stall > 0 { i = max(i, 0.35 + 0.5 * stall); s = 0.55 }
         if st.g > 4 { i = max(i, min((st.g - 4) / 4, 1) * 0.5); s = max(s, 0.2) }
         i = max(i, st.throttle * 0.06)                        // faint engine hum

@@ -4,7 +4,7 @@ import simd
 struct HUDSnap {
     var pitch: Float = 0, roll: Float = 0, heading: Float = 0
     var kias: Float = 0, alt: Float = 0, vs: Float = 0, g: Float = 1, aoa: Float = 0, mach: Float = 0
-    var throttle: Float = 0, gear: Float = 1, flaps = 1, brake = false, park = true, stores = 4, trim: Float = 0
+    var throttle: Float = 0, fuel: Float = 0, gear: Float = 1, flaps = 1, brake = false, park = true, stores = 4, trim: Float = 0
     var sas = true
     var cam = "CHASE", stall = false, crashed = false, paused = false, pad = "", fps: Int = 0
     var fpm: SIMD2<Float> = .zero, fpmValid = false
@@ -80,7 +80,7 @@ struct HUDView: View {
             + Text("  FLAPS ") + Text(["UP", "TO", "LDG"][s.flaps]).foregroundStyle(.white)
             + Text(s.park ? "  PARK BRK" : s.brake ? "  BRAKE" : "").foregroundStyle(.orange)
         Text("G \(String(format: "%.1f", s.g))  AOA \(String(format: "%.1f", s.aoa))°  M \(String(format: "%.2f", s.mach))")
-        Text("VS \(Int(s.vs)) fpm  STORES \(s.stores)  TRIM \(Int(s.trim * 100))  CAM \(s.cam)")
+        Text("VS \(Int(s.vs)) fpm  FUEL \(Int(s.fuel)) lb  STORES \(s.stores)  TRIM \(Int(s.trim * 100))  CAM \(s.cam)")
         Text("FCS ") + Text(s.sas ? "AUGMENTED" : "DIRECT").foregroundStyle(s.sas ? .white : .orange) + Text("  (V / L3)").foregroundStyle(green.opacity(0.6))
         Text(s.pad.isEmpty ? "No controller — keyboard active" : "🎮 \(s.pad)").foregroundStyle(s.pad.isEmpty ? .orange : green)
         Text("\(s.fps) fps").foregroundStyle(green.opacity(0.6))

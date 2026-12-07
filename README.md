@@ -100,9 +100,43 @@ mode (for a screen on a wall); `MantisSim --display-test 20` soak-tests it headl
 You start on runway 28 facing the lake. The valley is narrow and the walls are 2,000 m high — climb straight ahead over the water.
 
 ### Flight dynamics
-Six-degree-of-freedom rigid body (Euler's equations with gyroscopic coupling), lift/drag with stall and
-post-stall, ground effect, compressibility drag, landing-gear contact with brakes and nose-wheel steering. The struts are
-modelled as oleo-pneumatic: a progressive air spring and orifice damping that is firmer on rebound than on compression.
+Six-degree-of-freedom rigid body (Euler's equations with gyroscopic coupling) flying the numbers of the Mantis CCA
+design report (all in `MantisData`, `FlightModel.swift`):
+
+- **Weights**: 10,405 lb take-off weight with 2,128 lb of fuel and six 500 lb Barracudas. Fuel burns at the AE3007's
+  TSFC (0.70 lb/lbf/h at cruise, shown on the HUD), and every release makes the jet lighter and more agile.
+- **Lift**: 176.4 ft² reference wing, aspect ratio 6, 34° sweep. The full-aircraft lift slope (4.05 /rad at Mach 0.80)
+  varies with Mach (DATCOM swept-wing Prandtl-Glauert). Cruise is trimmed at α −0.33°. The stall is gentle (CAST 10-2):
+  C<sub>L,max</sub> is 1.48 clean and 2.10 with landing flaps, at about 22° near the ground and 17° at Mach 0.80.
+- **Drag**: the Class I polar C<sub>D</sub> = 0.01362 + 0.0624 C<sub>L</sub>², plus gear, flaps and open bay doors.
+  Above the Korn drag-divergence Mach number of the 34° wing (κ 0.95, t/c 0.122), Lock wave drag adds on.
+- **Thrust**: one AE3007 at T/W 0.512 (23.7 kN static). It lapses with altitude and Mach so that the report's binding
+  constraints (3 g sustained turn at 30,000 ft, 50,000 ft ceiling) land on its sizing point. The engine spools up in
+  about 5 s.
+- **Atmosphere**: ISA, with Mach from the local speed of sound.
+- **Not from the report** (estimates): inertia from Roskam radii of gyration, the V tail's side force, and the control
+  derivatives.
+
+Also modelled: ground effect, landing-gear contact with brakes and nose-wheel steering, and oleo-pneumatic struts (a
+progressive air spring and orifice damping that is firmer on rebound than on compression).
+
+`MantisSim --perf-test` flies the model against the report:
+
+| Check | Sim | Report |
+|---|---|---|
+| Cruise, M 0.80 at 45,000 ft: C<sub>L</sub> / α / L/D | 0.396 / −0.33° / 16.9 | 0.396 / −0.33° / 16.9 |
+| Sustained load factor, M 0.80 at 30,000 ft | 3.0 g | 3 g |
+| Drag-divergence Mach at dash C<sub>L</sub> | 0.927 | 0.927 |
+| Max level Mach at 40,000 ft | 0.947 | ≥ 0.90 |
+| Service ceiling | 50,000 ft | 50,000 ft |
+| Take-off to 50 ft | 2,860 ft | ≤ 3,000 ft |
+| Approach 130 kt / landing-flap stall speed | 1.48 V<sub>s</sub> / 88 kt | 130 kt |
+| Hands-off cruise for 90 s | ±0 ft, M 0.800 | |
+
+The physics uses the report's reference geometry. The 3D model is the earlier MT-4 OpenVSP file, whose span is 11.7 m
+against the report's 9.9 m.
+
+The stability derivatives (forward CG, static margin 0.087) are:
 
 | Derivative | Value | Derivative | Value |
 |---|---|---|---|
@@ -118,7 +152,8 @@ A **flight control augmentation** layer (on by default) makes it easy to fly: pi
 (hands-off holds attitude), roll-rate command, yaw damper with turn coordination, G-limit (+7 / −2.5) and an AoA
 limiter. Toggle it off to fly the raw airframe.
 
-`native/.build/release/MantisSim --fdmtest [--direct]` prints step responses for checking the handling.
+`native/.build/release/MantisSim --fdmtest [--direct]` prints step responses for checking the handling;
+`--perf-test` prints the comparison with the report above.
 
 ---
 
