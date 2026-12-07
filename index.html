@@ -284,6 +284,9 @@ const COLORS = {
   tyre:   { color: 0x141414, roughness: 0.92, metalness: 0 },
   strut:  { color: 0xb9bcc0, roughness: 0.35, metalness: 0.85 },
   hub:    { color: 0x8e9296, roughness: 0.4, metalness: 0.7 },
+  bay:    { color: 0x4d5150, roughness: 0.8, metalness: 0.05 },
+  bayin:  { color: 0x6a7266, roughness: 0.7, metalness: 0.05 },
+  bayframe: { color: 0x767a7f, roughness: 0.45, metalness: 0.6 },
 };
 const MATS = {};
 for (const [k, v] of Object.entries(COLORS)) MATS[k] = new THREE.MeshStandardMaterial({ ...v, side: THREE.DoubleSide });
@@ -350,8 +353,11 @@ const BAYS = MODEL.gear.map((u) => {
   const nose = u.name.startsWith('Front');
   // keep the strut exit (pivot) outside the door so the closed door never cuts the deployed strut
   if (Math.abs(z0 - piv[2]) < Math.abs(z1 - piv[2])) z0 = Math.max(z0, piv[2] + 0.11); else z1 = Math.min(z1, piv[2] - 0.11);
-  const m = 0.035;
-  return { name: u.name, side: u.side, nose, x0: x0 - m, x1: x1 + m, z0: z0 - m, z1: z1 + m, piv };
+  const m = 0.035, WB = MODEL.meta.bay;
+  if (u.well) return { name: u.name, side: u.side, nose, ...u.well, piv, cut: true };      // real opening (tools/gearwells.py)
+  x0 -= m; x1 += m;
+  if (WB && !nose) { const e = WB.x + 0.025; if (x0 > 0) x0 = Math.max(x0, e); if (x1 < 0) x1 = Math.min(x1, -e); }   // keep clear of the weapons bay doors
+  return { name: u.name, side: u.side, nose, x0, x1, z0: z0 - m, z1: z1 + m, piv };
 });
 
 let LVSCALE = 1, LVH = false;                       // export resolution multiplier, height-map mode
@@ -502,7 +508,14 @@ function paintBottom(wells = true) {
   for (const z of [-3.95, -3.0, -2.2, -1.25, 0.62, 1.55, 2.35, 3.6]) fuseStation(C, z);
   line(C, [[0, -3.95], [0, 3.6]]);
   if (wells) for (const b of BAYS) {                                  // wheel wells: dark, revealed when the doors open
-    rect(C, b.x0 + 0.01, b.z0 + 0.01, b.x1 - 0.01, b.z1 - 0.01, PAL.well);
+    if (!b.cut) rect(C, b.x0 + 0.01, b.z0 + 0.01, b.x1 - 0.01, b.z1 - 0.01, PAL.well);
+  }
+  const WB = MODEL.meta.bay;                                          // weapons bay doors: outline, centre split, markers
+  if (WB) {
+    const x = WB.x, a = WB.z0, b = WB.z1;
+    line(C, [[-x, a], [x, a], [x, b], [-x, b], [-x, a]]);
+    line(C, [[0, a], [0, b]]);
+    for (const s of [-1, 1]) { stencil(C, s * x * 0.5, a + 0.3, 0.16, 0.035); stencil(C, s * x * 0.5, b - 0.3, 0.16, 0.035); }
   }
   grime(C, 0.5);
   return C.cv;
@@ -552,12 +565,24 @@ const controls3D = [];                       // { pivot, axis, kind, side }
 const allHullPts = [];
 const partMeshes = [];
 const stores = new Map();
+const bayDoors3D = [];                       // { pivot, axis, side, sign }
+function setBayDoors(f) { for (const d of bayDoors3D) d.pivot.quaternion.setFromAxisAngle(d.axis, d.sign * 1.85 * f); }
 for (const part of MODEL.parts) {
   const geo = makeGeo(part.v, part.f, part.type === 'Wing' ? 40 : 34);
   let mat = MATS[part.mat] || MATS.body;
   if (part.mat === 'body') { addApos(geo); mat = bodyMat; }
   const mesh = new THREE.Mesh(geo, mat);
-  mesh.castShadow = true; mesh.receiveShadow = true;
+  mesh.castShadow = true; mesh.receiveShadow = true; mesh.name = part.name;
+  if (part.mat === 'bay' || part.mat === 'bayin') mat.side = THREE.DoubleSide;
+  if (part.mat === 'bodydoor') { addApos(geo); mat = bodyMat; }
+  if (part.bayDoor) {                                    // weapons bay doors: hinged on their outboard edges (closed here)
+    const h = part.hinge, A = new THREE.Vector3(h[0], h[1], h[2]), B = new THREE.Vector3(h[3], h[4], h[5]);
+    let pv = bayDoors3D.find(d => d.side === part.bayDoor);
+    if (!pv) { const pivot = new THREE.Group(); pivot.position.copy(A); plane.add(pivot);
+      pv = { pivot, axis: B.clone().sub(A).normalize(), side: part.bayDoor, sign: part.bayDoor === 'R' ? 1 : -1 }; bayDoors3D.push(pv); }
+    geo.translate(-A.x, -A.y, -A.z); pv.pivot.add(mesh);
+    continue;
+  }
   if (part.store) {
     let S = stores.get(part.store);
     if (!S) {
@@ -1606,7 +1631,7 @@ async function exportLivery(scale = 2) {
   await fetch('/upload/livery_meta.json', { method: 'POST', body: meta });
   return out;
 }
-window.__sim = { exportLivery, LIVERY, WING, TAIL, FUSE, BAYS, snap, recordCinematic, rec, st, plane, AC, cam, scene, camera, physics, reset, DT, releaseStore, updateStores, stores, renderer, updateVisuals };
+window.__sim = { composeScore, setBayDoors, bayDoors3D, exportLivery, LIVERY, WING, TAIL, FUSE, BAYS, snap, recordCinematic, rec, st, plane, AC, cam, scene, camera, physics, reset, DT, releaseStore, updateStores, stores, renderer, updateVisuals };
 </script>
 </body>
 </html>

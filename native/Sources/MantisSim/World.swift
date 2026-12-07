@@ -26,6 +26,10 @@ enum Shaders {
     float lvOffY;
     float lvOffZ;
     float bump;
+    texture2d<float> detailTex;
+    float sootZ0;
+    float sootZ1;
+    float sootY;
     #pragma body
     float3 lvMin = float3(lvMinX, lvMinY, lvMinZ), lvSize = float3(lvSizeX, lvSizeY, lvSizeZ), lvOffset = float3(lvOffX, lvOffY, lvOffZ);
     constexpr sampler ls(filter::linear, mip_filter::linear, address::clamp_to_edge, max_anisotropy(16));
@@ -58,11 +62,73 @@ enum Shaders {
     _surface.normal = normalize((scn_node.modelViewTransform * float4(bn, 0.0)).xyz);
     float hh = hT * wTop + hB * wBot + hS * wSide;          // 0.5 = skin, darker = groove / well
     float cav = smoothstep(0.15, 0.5, hh);
-    _surface.diffuse = float4(col * 1.22 * mix(0.55, 1.0, cav), 1.0);
+    // ---- weathering from a tiling noise, tri-planar in model space; its v axis runs with the airflow (z)
+    constexpr sampler ds(filter::linear, mip_filter::linear, address::repeat, max_anisotropy(8));
+    float2 dP = mp.xz, dS = float2(mp.y, mp.z);
+    float wPl = wTop + wBot;
+    float4 nz = detailTex.sample(ds, dP / 1.7) * wPl + detailTex.sample(ds, dS / 1.7) * wSide;
+    float4 nf = detailTex.sample(ds, dP / 0.37 + 0.31) * wPl + detailTex.sample(ds, dS / 0.37 + 0.31) * wSide;
+    float mott = nz.g - 0.5, grain = nf.r - 0.5;
+    float streak = smoothstep(0.52, 0.86, nz.b) * (0.35 + 0.65 * wBot);                 // flow staining, worst underneath
+    // dirt trails running aft from every engraved line and rivet row (height map sampled upstream)
+    float trail = 0.0;
+    for (int k = 1; k <= 4; k++) {
+        float dz = 0.035 * float(k * k);
+        float tg = (1.0 - smoothstep(0.2, 0.48, lvTopH.sample(ls, uvP - float2(0.0, dz / lvSize.z)).r)) * wTop
+                + (1.0 - smoothstep(0.2, 0.48, lvBotH.sample(ls, uvP - float2(0.0, dz / lvSize.z)).r)) * wBot
+                + (1.0 - smoothstep(0.2, 0.48, lvSideH.sample(ls, uvS - float2(dz / lvSize.z, 0.0)).r)) * wSide;
+        trail += tg * (1.0 - float(k) * 0.2);
+    }
+    trail = clamp(trail * 0.6, 0.0, 1.0) * (0.3 + 0.7 * smoothstep(0.35, 0.75, nf.b)) * cav;
+    // oil-canning: the skin between frames is never perfectly flat, so highlights ripple slightly
+    float e = 0.03;
+    float2 wvP = float2(detailTex.sample(ds, (dP + float2(e, 0)) / 1.6).g - detailTex.sample(ds, (dP - float2(e, 0)) / 1.6).g,
+                       detailTex.sample(ds, (dP + float2(0, e)) / 1.6).g - detailTex.sample(ds, (dP - float2(0, e)) / 1.6).g);
+    float2 wvS = float2(detailTex.sample(ds, (dS + float2(e, 0)) / 1.6).g - detailTex.sample(ds, (dS - float2(e, 0)) / 1.6).g,
+                       detailTex.sample(ds, (dS + float2(0, e)) / 1.6).g - detailTex.sample(ds, (dS - float2(0, e)) / 1.6).g);
+    float3 wg = float3(wvP.x, 0.0, wvP.y) * wPl + float3(0.0, wvS.x, wvS.y) * wSide;
+    wg -= dot(wg, mn) * mn;
+    _surface.normal = normalize(_surface.normal - (scn_node.modelViewTransform * float4(wg * 0.12, 0.0)).xyz);
+    float soot = smoothstep(sootZ0, sootZ1, mp.z) * (0.55 + 0.45 * nz.g) * (0.7 + 0.3 * smoothstep(0.4, 0.8, nz.b))
+               * (1.0 - smoothstep(0.32, 0.55, length(float2(mp.x, mp.y - sootY))));            // only round the nozzle, not the fins
+    float lead = smoothstep(0.62, 0.93, -mn.z);                                          // forward-facing: rain / grit erosion
+    float chips = smoothstep(0.66, 0.74, nf.a) * lead;
+    float3 base = col * mix(0.55, 1.0, cav);
+    base *= 1.0 + mott * 0.15 + grain * 0.05;
+    base = mix(base, base * float3(0.80, 0.79, 0.77), streak * 0.55);
+    base = mix(base, base * float3(0.72, 0.71, 0.69), trail * 0.55);
+    base = mix(base, float3(0.05, 0.047, 0.044), soot * 0.72);
+    base = mix(base, base * 1.1 + 0.015, lead * 0.35);
+    base = mix(base, float3(0.55, 0.56, 0.57), chips);
+    _surface.diffuse = float4(base, 1.0);
     float lum = dot(col, float3(0.299, 0.587, 0.114));
-    _surface.roughness = clamp(0.52 + (0.42 - lum) * 0.6 + (1.0 - cav) * 0.25, 0.25, 0.95);
-    _surface.metalness = 0.12;
+    float rough = 0.47 + (0.30 - lum) * 0.5 + grain * 0.14 + mott * 0.1 + (1.0 - cav) * 0.25 + streak * 0.08 + trail * 0.08 + soot * 0.25 + lead * 0.1;
+    _surface.roughness = clamp(mix(rough, 0.3, chips), 0.25, 0.95);
+    _surface.metalness = chips * 0.9;
     _surface.ambientOcclusion = mix(0.45, 1.0, cav);
+    """
+
+    /// engine nozzle: titanium heat tint (straw -> blue -> purple) towards the exit, with soot
+    static let nozzle = """
+    #pragma arguments
+    float nzZ0;
+    float nzZ1;
+    texture2d<float> detailTex;
+    #pragma body
+    constexpr sampler ds(filter::linear, mip_filter::linear, address::repeat);
+    float3 mp = (scn_node.inverseModelViewTransform * float4(_surface.position, 1.0)).xyz;
+    float t = clamp((mp.z - nzZ0) / max(nzZ1 - nzZ0, 0.01), 0.0, 1.0);
+    float4 n = detailTex.sample(ds, float2(atan2(mp.x, mp.y) * 0.5, mp.z * 0.8));
+    float3 ti = float3(0.36, 0.35, 0.34);
+    float3 straw = float3(0.46, 0.38, 0.24), blue = float3(0.20, 0.24, 0.36), purple = float3(0.26, 0.20, 0.30);
+    float3 c = mix(ti, straw, smoothstep(0.15, 0.45, t + (n.g - 0.5) * 0.15));
+    c = mix(c, blue, smoothstep(0.45, 0.75, t + (n.g - 0.5) * 0.15));
+    c = mix(c, purple, smoothstep(0.8, 1.0, t));
+    c *= 0.75 + 0.5 * n.b;
+    c = mix(c, float3(0.04, 0.04, 0.04), smoothstep(0.85, 1.0, t) * 0.6);
+    _surface.diffuse = float4(c, 1.0);
+    _surface.metalness = 0.9;
+    _surface.roughness = clamp(0.32 + (n.r - 0.5) * 0.2 + t * 0.15, 0.15, 0.8);
     """
 }
 

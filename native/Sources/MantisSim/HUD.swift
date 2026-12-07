@@ -12,9 +12,21 @@ struct HUDSnap {
 }
 
 final class HUDModel: ObservableObject {
+    enum Screen { case menu, fly, display }
     @Published var s = HUDSnap()
     @Published var showHUD = true
     @Published var showHelp = true
+    @Published var screen: Screen = .fly
+    @Published var menuIndex = 0
+    @Published var fade: Double = 0
+    @Published var showHint = false
+    @Published var menuItems: [(String, String)] = [("Fly", ""), ("Display mode", ""), ("Quit", "")]
+    /// connected pad: "DualShock 4", "DualSense", "Controller" or "" (keyboard only); picks the button names shown
+    @Published var pad = ""
+    var share: String { pad == "DualSense" ? "Create" : "Share" }
+    var menuButtons: String { pad.isEmpty ? "Esc" : pad == "Controller" ? "Esc / Menu" : "Esc / Options" }
+    var onPick: ((Int) -> Void)?
+    var onFocus: ((Int) -> Void)?
 }
 
 struct HUDView: View {
@@ -24,6 +36,14 @@ struct HUDView: View {
     var body: some View {
         ZStack {
             Canvas { ctx, size in flare(ctx, size) }
+            if m.screen == .fly { flight }
+            Color.black.opacity(m.fade)
+        }
+        .allowsHitTesting(false)
+    }
+
+    @ViewBuilder var flight: some View {
+        ZStack {
             if m.showHUD {
                 Canvas { ctx, size in draw(ctx, size) }
                 VStack(alignment: .leading, spacing: 3) { status }
@@ -68,12 +88,13 @@ struct HUDView: View {
 
     var help: some View {
         VStack(alignment: .trailing, spacing: 4) {
-            Text("DualSense").font(.system(size: 12, weight: .bold))
+            Text(m.pad.isEmpty || m.pad == "Controller" ? "Gamepad (PlayStation layout)" : m.pad).font(.system(size: 12, weight: .bold))
             Text("L-stick fly · L1/R1 rudder · R2/L2 throttle (L2 brakes)")
             Text("✕ release · ◯ gear · ▢ flaps · △ camera · R-stick look")
-            Text("D-pad trim · L3 flight assist · Options pause · Create reset · Touchpad HUD")
+            Text("D-pad trim · L3 flight assist · R3 centre view · Touchpad HUD")
+            Text("Options menu + pause · \(m.share) reset")
             Text("Keyboard").font(.system(size: 12, weight: .bold)).padding(.top, 4)
-            Text("W/S A/D Q/E · Shift/X throttle · G F B C K/Return · V assist · R P U · H help")
+            Text("W/S A/D Q/E · Shift/X throttle · G F B C K/Return · V assist · R P U · H help · Esc menu + pause")
         }
         .font(.system(size: 11, design: .monospaced)).foregroundStyle(.white.opacity(0.85)).shadow(color: .black, radius: 2)
     }
@@ -175,5 +196,60 @@ struct HUDView: View {
         if s.stall && Int(s.g * 0 + Float(Date().timeIntervalSince1970 * 3)) % 2 == 0 {
             c.draw(Text("STALL").font(.system(size: 18, weight: .bold, design: .monospaced)).foregroundStyle(Color(red: 1, green: 0.42, blue: 0.35)), at: CGPoint(x: cx, y: cy + h * 0.22))
         }
+    }
+}
+
+// MARK: - Home menu (over the display-mode flight running behind it)
+
+struct MenuView: View {
+    @ObservedObject var m: HUDModel
+    private var items: [(String, String)] { m.menuItems }
+
+    var body: some View {
+        ZStack(alignment: .leading) {
+            if m.screen == .menu {
+                LinearGradient(stops: [.init(color: .black.opacity(0.78), location: 0), .init(color: .black.opacity(0.45), location: 0.55),
+                                       .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing)
+                    .frame(width: 760).frame(maxHeight: .infinity).allowsHitTesting(false)
+                VStack(alignment: .leading, spacing: 0) {
+                    Spacer()
+                    Text("MANTIS").font(.system(size: 66, weight: .heavy)).tracking(20)
+                    Text("MT-4   ·   BERNESE OBERLAND").font(.system(size: 13, weight: .semibold)).tracking(5).opacity(0.7).padding(.top, 2)
+                    Rectangle().fill(Color.white.opacity(0.85)).frame(width: 44, height: 2).padding(.top, 26).padding(.bottom, 40)
+                    ForEach(items.indices, id: \.self) { i in row(i) }
+                    Spacer()
+                    Text(m.pad.isEmpty ? "↑ ↓  select     Return  confirm     Esc  menu"
+                         : "↑ ↓ / D-pad  select     Return / ✕  confirm     \(m.menuButtons)  menu")
+                        .font(.system(size: 11, weight: .medium)).tracking(1.5).opacity(0.55)
+                }
+                .padding(.leading, 80).padding(.vertical, 70)
+                .foregroundStyle(.white)
+                .transition(.opacity)
+            } else if m.screen == .display && m.showHint {
+                Text("\(m.menuButtons): menu").font(.system(size: 12, weight: .medium)).tracking(2).foregroundStyle(.white.opacity(0.75))
+                    .shadow(radius: 3).padding(24).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+                    .transition(.opacity)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .animation(.easeOut(duration: 0.35), value: m.screen)
+        .animation(.easeOut(duration: 0.6), value: m.showHint)
+    }
+
+    private func row(_ i: Int) -> some View {
+        let on = m.menuIndex == i
+        return HStack(alignment: .center, spacing: 16) {
+            Rectangle().fill(Color.white).frame(width: on ? 26 : 0, height: 2)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(items[i].0.uppercased()).font(.system(size: on ? 30 : 24, weight: on ? .bold : .semibold)).tracking(5)
+                    .opacity(on ? 1 : 0.55)
+                if on && !items[i].1.isEmpty { Text(items[i].1).font(.system(size: 13)).opacity(0.7) }
+            }
+        }
+        .frame(height: 74, alignment: .leading)
+        .contentShape(Rectangle())
+        .onHover { if $0 { m.menuIndex = i; m.onFocus?(i) } }
+        .onTapGesture { m.onPick?(i) }
+        .animation(.easeOut(duration: 0.18), value: on)
     }
 }

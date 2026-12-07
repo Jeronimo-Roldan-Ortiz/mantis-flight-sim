@@ -135,8 +135,12 @@ final class FlightModel {
                 if pen <= 0 { continue }
                 st.onGround = true
                 let vw = simd_cross(st.w, rc) + st.vel
+                // oleo-pneumatic strut: air spring stiffens as it compresses, orifice damping is softer
+                // going in than coming out (so a firm landing settles instead of bouncing back into the air)
                 let k: Float = nose ? 180000 : 260000, cdmp: Float = nose ? 22000 : 30000
-                let Fn = max(0, k * min(pen, 0.5) - cdmp * vw.y)
+                let x = min(pen, 0.5), prog = 1 + 3 * (x / 0.3) * (x / 0.3)
+                let damp = vw.y < 0 ? cdmp : cdmp * 2.2
+                let Fn = max(0, k * x * prog - damp * vw.y)
                 var wf = simd_normalize(SIMD3(fwd.x, 0, fwd.z))
                 if nose { let steer = -st.rud * 0.45 * (1 - smoothf(15, 40, V)); wf = simd_quatf(angle: steer, axis: SIMD3(0, 1, 0)).act(wf) }
                 let wl = simd_cross(wf, SIMD3(0, 1, 0))

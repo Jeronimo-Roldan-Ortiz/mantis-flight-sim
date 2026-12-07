@@ -13,6 +13,9 @@ struct PartInfo: Decodable {
     let deploy: Bool?
     let pivot: [Float]?
     let folded: Bool?
+    let `internal`: Bool?
+    let bayDoor: String?
+    let gearDoor: String?
     let vOffset: Int, vCount: Int, iOffset: Int, iCount: Int
 }
 struct GearHinge: Decodable { let pivot: [Float]; let axis: [Float]; let angle: Float }

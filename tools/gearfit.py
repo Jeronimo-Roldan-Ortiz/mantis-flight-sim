@@ -48,6 +48,17 @@ def inside_margin(p):
     out = np.where(hw > 0, hw - np.abs(p[:, 0]), -0.5)
     return out
 
+BAY = d['meta'].get('bay')                      # weapons bay box: the wheels and struts must stay out of it
+
+def bay_clearance(p):
+    """min distance (m) of the points outside the weapons bay box; negative = inside it."""
+    if not BAY:
+        return 9.0
+    m = 0.015
+    dx = np.abs(p[:, 0]) - (BAY['x'] + m)
+    dz = np.maximum(BAY['z0'] - m - p[:, 2], p[:, 2] - BAY['z1'] - m)
+    return np.maximum(dx, dz).min()            # full-height column: the wells may not open into the bay doors
+
 def rot(axis, ang):
     a = axis / np.linalg.norm(axis); K = np.array([[0, -a[2], a[1]], [a[2], 0, -a[0]], [-a[1], a[0], 0]])
     return np.eye(3) + math.sin(ang) * K + (1 - math.cos(ang)) * K @ K
@@ -84,28 +95,44 @@ for g in d['gear']:
     pts0 = np.vstack([tyre, strut]) - top
     side = np.sign(top[0]) if g['side'] != 'C' else 1.0
     best = None
+
+    def consider(zz, yy, sx, twd):
+        nonlocal_best = None
+        dz, dy = zz, yy - top[1]
+        r2 = L * L - dz * dz - dy * dy
+        if r2 < 0:
+            return None
+        x = top[0] + sx * math.sqrt(r2)
+        u1 = np.array([x, yy, top[2] + dz]) - top; u1 /= np.linalg.norm(u1)
+        R = rot(u1, math.radians(twd)) @ min_rot(u0, u1)
+        p = pts0 @ R.T + top
+        m = inside_margin(p).min()
+        if g['side'] != 'C':
+            m = min(m, (p[:len(tyre), 0] * side).min() - 0.02)        # stay on own side of the centreline
+        m = min(m, bay_clearance(p))
+        ax, ang = axis_angle(R)
+        feasible = m >= 0.012
+        cost = math.degrees(ang) + 70 * abs(ax[1]) + 25 * abs(math.radians(twd))
+        score = (1e3 - cost) if feasible else m * 100
+        return (score, m, R, ax, ang, p[:len(tyre)].mean(0), (zz, yy, sx, twd))
+
     for zz in np.arange(-1.6, 1.61, 0.04):
         for yy in np.arange(-0.75, 0.6, 0.03):
-            dz, dy = zz, yy - top[1]
-            r2 = L * L - dz * dz - dy * dy
-            if r2 < 0:
-                continue
             for sx in (-1, 1):
-                x = top[0] + sx * math.sqrt(r2)
-                u1 = np.array([x, yy, top[2] + dz]) - top; u1 /= np.linalg.norm(u1)
-                R0 = min_rot(u0, u1)
-                for tw in np.radians(np.arange(-90, 91, 15)):
-                    R = rot(u1, tw) @ R0
-                    p = pts0 @ R.T + top
-                    m = inside_margin(p).min()
-                    if g['side'] != 'C':
-                        m = min(m, (p[:len(tyre), 0] * side).min() - 0.02)        # stay on own side of the centreline
-                    ax, ang = axis_angle(R)
-                    feasible = m >= 0.012
-                    cost = math.degrees(ang) + 70 * abs(ax[1]) + 25 * abs(tw)
-                    score = (1e3 - cost) if feasible else m * 100
-                    if best is None or score > best[0]:
-                        best = (score, m, R, ax, ang, p[:len(tyre)].mean(0))
+                for twd in range(-90, 91, 15):
+                    c = consider(zz, yy, sx, twd)
+                    if c and (best is None or c[0] > best[0]):
+                        best = c
+    # local refinement around the best coarse pose (finer position + twist)
+    for step in ((0.012, 0.01, 4.0), (0.004, 0.004, 1.5)):
+        zz0, yy0, sx, tw0 = best[6]
+        for zz in zz0 + np.arange(-3, 4) * step[0]:
+            for yy in yy0 + np.arange(-3, 4) * step[1]:
+                for twd in tw0 + np.arange(-4, 5) * step[2]:
+                    c = consider(zz, yy, sx, twd)
+                    if c and c[0] > best[0]:
+                        best = c
+    best = best[:6]
     score, m, R, ax, ang, wcs = best
     sw = None
     print(f"{g['name']} {g['side']}: strut top {top.round(3)} L={L:.2f}  best margin {m*100:.1f} cm  angle {math.degrees(ang):.0f} deg  axis {ax.round(2)}  stowed wheel {wcs.round(2)}")

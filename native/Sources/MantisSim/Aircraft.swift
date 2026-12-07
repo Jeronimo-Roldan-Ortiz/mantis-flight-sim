@@ -14,10 +14,17 @@ final class Door { let pivot: SCNNode; let axis: SIMD3<Float>; let sign: Float; 
     init(_ p: SCNNode, _ a: SIMD3<Float>, _ s: Float, _ m: Float) { pivot = p; axis = a; sign = s; maxAngle = m } }
 
 final class GearUnit {
-    let node = SCNNode(), wheel = SCNNode()
+    let node = SCNNode(), wheel = SCNNode(), steer = SCNNode(), slider = SCNNode()
     let D: simd_float4x4, pivot: SIMD3<Float>, axis: SIMD3<Float>, angle: Float
     let contact: SIMD3<Float>, radius: Float, nose: Bool, wheelBase: SIMD3<Float>
     var spin: Float = 0, compress: Float = 0
+    // oleo strut (gear frame): axis pointing up, top of the strut, usable stroke
+    var axisU = SIMD3<Float>(0, 1, 0), top = SIMD3<Float>.zero, stroke: Float = 0.15
+    var linkU = SIMD3<Float>.zero, linkL0 = SIMD3<Float>.zero, linkFwd = SIMD3<Float>(0, 0, -1), linkArm: Float = 0.1
+    var links: (SCNNode, SCNNode, SCNNode)?
+    var tyreMat: SCNMaterial?, taxiLamp: SCNNode?
+    var smoke: SCNParticleSystem?, smokeT: Float = 0, contactPrev = false
+    var bounceT: Float = 9, stowPrev: Float = 1, steerAngle: Float = 0
     init(_ g: GearInfo) {
         D = g.deployed.m4; pivot = g.hinge.pivot.v3; axis = g.hinge.axis.v3; angle = g.hinge.angle
         contact = g.contact.v3; radius = g.wheel.radius; nose = g.name.hasPrefix("Front"); wheelBase = g.wheel.center.v3
@@ -31,12 +38,14 @@ final class Store {
     let key: String, node: SCNNode, home: SIMD3<Float>
     var wings: [(SCNNode, Float)] = [], folded: [SCNNode] = []
     var released = false, t: Float = 0, vel = SIMD3<Float>.zero, goal: SIMD3<Float>? = nil
+    var internalBay = false, pending = false           // internal: waits in the bay until the doors are open
     var flame: SCNNode?, smoke: SCNParticleSystem?
     init(key: String, node: SCNNode) { self.key = key; self.node = node; home = node.simdPosition }
 }
 
 final class Aircraft {
     static var device: MTLDevice? = MTLCreateSystemDefaultDevice()
+    static let debug = ProcessInfo.processInfo.environment["MANTIS_PROFILE"] != nil
     let root = SCNNode()
     var controls: [ControlSurface] = []
     var gear: [GearUnit] = []
@@ -48,11 +57,27 @@ final class Aircraft {
     var tipR = SIMD3<Float>.zero, tipL = SIMD3<Float>.zero
     let vortexR = SCNParticleSystem(), vortexL = SCNParticleSystem()
     private var bodyMaterial: SCNMaterial!
+    private var nozzleZ: (Float, Float) = (4, 5), nozzleY: Float = 0.13
+    private static let liveryKeys = ["lvTop", "lvSide", "lvBot", "lvTopH", "lvSideH", "lvBotH", "detailTex"]
     private var doorMaterial: SCNMaterial!
     private var fuselage: SCNNode?
-    static let releaseOrder = ["Baracuda 5 + 6|L", "Baracuda 5 + 6|R", "Baracuda 3 +4|L", "Baracuda 3 +4|R"]
+    static let releaseOrder = ["Baracuda 5 + 6|L", "Baracuda 5 + 6|R", "Baracuda 3 +4|L", "Baracuda 3 +4|R", "Baracuda 1|C", "Baracuda 2|C"]
+    /// weapons bay doors (hinged on their outboard edges) and their state: 0 closed .. 1 open
+    var bayDoors: [String: (pivot: SCNNode, axis: SIMD3<Float>, sign: Float)] = [:]
+    var gearDoors: [String: (pivot: SCNNode, axis: SIMD3<Float>, sign: Float)] = [:]
+    static let GEAR_DOOR_ANGLE: Float = 80 * DEG
+    var bayOpen: Float = 0, bayHold: Float = 0, bayForce = false
+    /// sound cues for the audio engine (read and cleared by the game each frame)
+    var thunk: Float = 0, chirp: Float = 0
+    static let BAY_DOOR_ANGLE: Float = 106 * DEG, BAY_DOOR_TIME: Float = 0.85
 
     init(store ms: ModelStore) {
+        if let p = ms.model.parts.first(where: { $0.name == "Tail Nozzle" }) {
+            let zs = ms.positions(p.vOffset, p.vCount).map { $0.z }
+            nozzleZ = (zs.min() ?? 4, zs.max() ?? 5)
+            let pos = ms.positions(p.vOffset, p.vCount), ys = pos.filter { $0.z > nozzleZ.1 - 0.05 }.map { $0.y }
+            if !ys.isEmpty { nozzleY = ys.reduce(0, +) / Float(ys.count) }
+        }
         makeMaterials(ms.livery.LV)
         var allPts: [SIMD3<Float>] = []
         // crease-normal meshes for every part, built in parallel
@@ -61,7 +86,7 @@ final class Aircraft {
             var t = SIMD3<Float>.zero
             if p.store != nil, let o = p.origin, p.deploy != true { t = o.v3 }
             if p.deploy == true, let pv = p.pivot { t = pv.v3 }
-            if p.control != nil, let h = p.hinge { t = SIMD3(h[0], h[1], h[2]) }
+            if p.control != nil || p.bayDoor != nil || p.gearDoor != nil, let h = p.hinge { t = SIMD3(h[0], h[1], h[2]) }
             return t
         }
         var built = [SCNGeometry?](repeating: nil, count: parts.count)
@@ -76,13 +101,30 @@ final class Aircraft {
             let pos = ms.positions(p.vOffset, p.vCount)
             let translate = translateFor(p)
             let geo = built[pi]!
-            let mat = material(for: p.mat, offset: translate)
+            let mat = material(for: p.mat, offset: translate, part: p.name)
             geo.materials = [mat]
             let mesh = SCNNode(geometry: geo)
             mesh.name = p.name
             if p.mat == "duct" { mat.isDoubleSided = true }
+            if let side = p.gearDoor, let h = p.hinge {                    // main-gear doors cut from the skin
+                let a = SIMD3(h[0], h[1], h[2]), b = SIMD3(h[3], h[4], h[5])
+                let d = gearDoors[side] ?? { let piv = SCNNode(); piv.simdPosition = a; root.addChildNode(piv)
+                    return (piv, simd_normalize(b - a), a.x > 0 ? 1 : -1) }()
+                gearDoors[side] = d
+                d.pivot.addChildNode(mesh)
+                continue
+            }
+            if let side = p.bayDoor, let h = p.hinge {
+                let a = SIMD3(h[0], h[1], h[2]), b = SIMD3(h[3], h[4], h[5])
+                let d = bayDoors[side] ?? { let piv = SCNNode(); piv.simdPosition = a; root.addChildNode(piv)
+                    return (piv, simd_normalize(b - a), side == "R" ? 1 : -1) }()
+                bayDoors[side] = d
+                d.pivot.addChildNode(mesh)
+                continue
+            }
             if let key = p.store, let o = p.origin {
                 let st = stores[key] ?? { let n = SCNNode(); n.simdPosition = o.v3; root.addChildNode(n); let s = Store(key: key, node: n); stores[key] = s; return s }()
+                if p.internal == true { st.internalBay = true }
                 if p.deploy == true, let pv = p.pivot {
                     let piv = SCNNode(); piv.simdPosition = pv.v3 - o.v3; piv.addChildNode(mesh); st.node.addChildNode(piv)
                     let mx = pos.reduce(Float(0)) { $0 + $1.x - pv[0] } / Float(max(pos.count, 1))
@@ -128,6 +170,10 @@ final class Aircraft {
         "tyre": pbr(0.035, 0.035, 0.035, rough: 0.88, metal: 0),
         "strut": pbr(0.80, 0.81, 0.83, rough: 0.16, metal: 1.0),
         "hub": pbr(0.55, 0.57, 0.60, rough: 0.32, metal: 0.85),
+        // weapons bay: primer-grey liner, slightly greener door insides, satin aluminium frames
+        "bay": { let m = pbr(0.30, 0.32, 0.31, rough: 0.78, metal: 0.05); m.isDoubleSided = true; return m }(),
+        "bayin": { let m = pbr(0.42, 0.45, 0.40, rough: 0.7, metal: 0.05); m.isDoubleSided = true; return m }(),
+        "bayframe": pbr(0.46, 0.48, 0.50, rough: 0.45, metal: 0.6),
     ]
     private func makeMaterials(_ lv: LiveryBounds) {
         func tex(_ n: String) -> SCNMaterialProperty {
@@ -155,6 +201,10 @@ final class Aircraft {
             for (k, v) in [("lvMinX", lv.x0), ("lvMinY", lv.y0), ("lvMinZ", lv.z0), ("lvSizeX", lv.x1 - lv.x0), ("lvSizeY", lv.y1 - lv.y0),
                            ("lvSizeZ", lv.z1 - lv.z0), ("lvOffX", 0), ("lvOffY", 0), ("lvOffZ", 0)] { m.setValue(NSNumber(value: v), forKey: k) }
             m.setValue(NSNumber(value: 0.011), forKey: "bump")
+            let dt = SCNMaterialProperty(contents: DetailNoise.texture); dt.wrapS = .repeat; dt.wrapT = .repeat
+            m.setValue(dt, forKey: "detailTex")
+            m.setValue(NSNumber(value: nozzleZ.1 - 1.5), forKey: "sootZ0"); m.setValue(NSNumber(value: nozzleZ.1 - 0.1), forKey: "sootZ1")
+            m.setValue(NSNumber(value: nozzleY), forKey: "sootY")
             return m
         }
         bodyMaterial = mk("livery_bot_color.jpg", "livery_bot_height.png")
@@ -164,11 +214,21 @@ final class Aircraft {
     private func liveryCopy(_ base: SCNMaterial, offset: SIMD3<Float>) -> SCNMaterial {
         if offset == .zero { return base }
         let m = base.copy() as! SCNMaterial
+        for k in Aircraft.liveryKeys { if let v = base.value(forKey: k) { m.setValue(v, forKey: k) } }     // copy() drops custom bindings
         m.setValue(NSNumber(value: offset.x), forKey: "lvOffX"); m.setValue(NSNumber(value: offset.y), forKey: "lvOffY"); m.setValue(NSNumber(value: offset.z), forKey: "lvOffZ")
         return m
     }
-    private func material(for name: String, offset: SIMD3<Float>) -> SCNMaterial {
+    private lazy var nozzleMat: SCNMaterial = {
+        let m = SCNMaterial(); m.lightingModel = .physicallyBased
+        m.shaderModifiers = [.surface: Shaders.nozzle]
+        m.setValue(NSNumber(value: nozzleZ.0), forKey: "nzZ0"); m.setValue(NSNumber(value: nozzleZ.1), forKey: "nzZ1")
+        m.setValue(SCNMaterialProperty(contents: DetailNoise.texture), forKey: "detailTex")
+        return m
+    }()
+    private func material(for name: String, offset: SIMD3<Float>, part: String = "") -> SCNMaterial {
         if name == "body" { return liveryCopy(bodyMaterial, offset: offset) }
+        if name == "bodydoor" { return liveryCopy(doorMaterial, offset: offset) }
+        if part == "Tail Nozzle" { return nozzleMat }
         return mats[name] ?? mats["strut"]!
     }
 
@@ -178,13 +238,18 @@ final class Aircraft {
         u.node.simdTransform = u.D
         u.wheel.simdPosition = u.wheelBase
         u.node.addChildNode(u.wheel)
+        var legPts: [SIMD3<Float>] = []
         for m in g.meshes {
-            let geo = MeshBuilder.geometry(positions: ms.positions(m.vOffset, m.vCount), indices: ms.indices(m.iOffset, m.iCount),
-                                           crease: 40, translate: m.wheel ? u.wheelBase : .zero)
-            geo.materials = [mats[m.mat] ?? mats["strut"]!]
-            let n = SCNNode(geometry: geo)
-            (m.wheel ? u.wheel : u.node).addChildNode(n)
+            let pos = ms.positions(m.vOffset, m.vCount)
+            if !m.wheel { legPts += pos; continue }                 // the VSP leg is replaced by the detailed strut
+            let geo = MeshBuilder.geometry(positions: pos, indices: ms.indices(m.iOffset, m.iCount), crease: 40, translate: u.wheelBase)
+            if m.mat == "tyre" {
+                let tm = GearMats.tyre(radius: g.wheel.radius, width: g.wheel.width); geo.materials = [tm]; u.tyreMat = tm
+            } else { geo.materials = [mats[m.mat] ?? mats["strut"]!] }
+            u.wheel.addChildNode(SCNNode(geometry: geo))
         }
+        u.buildDetail(legPts: legPts, wheelWidth: g.wheel.width)
+        if let ps = u.smoke { let e = SCNNode(); e.simdPosition = u.contact + SIMD3(0, 0.1, 0); root.addChildNode(e); e.addParticleSystem(ps) }
         root.addChildNode(u.node)
         gear.append(u)
     }
@@ -218,6 +283,7 @@ final class Aircraft {
             doors.append(Door(piv, SIMD3(0, 0, 1), sign, maxA))
         }
         for b in bays {
+            if !b.nose && !gearDoors.isEmpty { continue }              // main wells have real doors cut from the skin
             if b.nose {
                 let xm = (b.x0 + b.x1) / 2
                 door(b.x0, xm - 0.004, b.z0, b.z1, hingeX: b.x0, sign: -1, maxA: 1.45)
@@ -326,21 +392,57 @@ final class Aircraft {
             c.pivot.simdOrientation = simd_quatf(angle: a, axis: c.axis)
         }
         let fwdSpeed = simd_dot(st.vel, st.q.act(SIMD3(0, 0, -1)))
+        let V = simd_length(st.vel)
         for u in gear {
             let lag: Float = u.nose ? 0 : 0.06
             let f = 1 - smoothf(GEAR_SWING.0 + lag, GEAR_SWING.1 + lag * 0.3, st.gear)
             u.node.simdTransform = u.matrix(stow: f)
             u.node.isHidden = st.gear < 0.01
-            if st.onGround && st.gear > 0.97 { u.spin = fwdSpeed / u.radius }
-            else { u.spin *= exp(-dt * (st.gear < 0.95 ? 3 : 0.4)) }
+            if u.stowPrev > 0.001 && f <= 0.001 && !st.onGround { u.bounceT = 0; thunk += 0.8 }   // down-lock: the oleo tops out and rebounds
+            if u.stowPrev < 0.999 && f >= 0.999 { thunk += 0.5 }                                  // up-lock
+            u.stowPrev = f
+            u.bounceT += dt
+            // oleo + tyre share the compression the physics reports: the tyre takes the first couple of centimetres
+            let contact = u.compress > 0.0005 && st.gear > 0.97
+            let tyreDef = min(0.022, u.compress * 0.35)
+            var c = clampf((u.compress - tyreDef) / max(u.axisU.y, 0.5), 0, u.stroke)
+            c += 0.035 * exp(-u.bounceT * 5) * abs(sin(u.bounceT * 17))
+            u.slider.simdPosition = u.axisU * c
+            u.updateLinks(compression: c)
+            u.tyreMat?.setValue(NSNumber(value: 0.003 + tyreDef), forKey: "defl")
+            // nose-wheel steering follows the rudder like the physics; centred in the air
+            if u.nose {
+                let tgt: Float = contact ? -st.rud * 0.45 * (1 - smoothf(15, 40, V)) : 0
+                u.steerAngle += (tgt - u.steerAngle) * (1 - exp(-dt * 8))
+                u.steer.simdTransform = .translation(u.top) * .rotation(axis: u.axisU, angle: u.steerAngle) * .translation(-u.top)
+                (u.taxiLamp?.geometry?.firstMaterial)?.emission.intensity = CGFloat(st.gear > 0.99 ? 3 : 0)
+            }
+            // wheel spin: spin-up on touchdown takes a moment, and that skid makes smoke
+            if contact {
+                let target = fwdSpeed / u.radius
+                let skid = abs(target - u.spin) * u.radius
+                if !u.contactPrev && skid > 6 {
+                    u.smokeT = 0.22; u.smoke?.birthRate = CGFloat(min(1500, skid * 26))
+                    chirp = max(chirp, min(1, skid / 55))
+                    if Aircraft.debug { print(String(format: "touchdown %@ skid %.0f m/s  t=%.2f", u.nose ? "nose" : "main", skid, CACurrentMediaTime())); fflush(stdout) }
+                }
+                u.spin += (target - u.spin) * (1 - exp(-dt / 0.07))
+            } else { u.spin *= exp(-dt * (st.gear < 0.95 ? 3 : 0.4)) }
+            u.contactPrev = contact
+            if u.smokeT > 0 { u.smokeT -= dt; if u.smokeT <= 0 { u.smoke?.birthRate = 0 } }
             u.wheel.simdOrientation = simd_quatf(angle: -u.spin * dt, axis: SIMD3(1, 0, 0)) * u.wheel.simdOrientation
-            u.wheel.simdPosition = u.wheelBase + SIMD3(0, min(u.compress, 0.12), 0)
         }
         let open = smoothf(GEAR_DOORS_OPEN.0, GEAR_DOORS_OPEN.1, st.gear) * (1 - smoothf(GEAR_DOORS_CLOSE.0, GEAR_DOORS_CLOSE.1, st.gear))
         for d in doors { d.pivot.simdOrientation = simd_quatf(angle: d.sign * d.maxAngle * smoothf(0, 1, open), axis: d.axis) }
+        for d in gearDoors.values { d.pivot.simdOrientation = simd_quatf(angle: d.sign * Aircraft.GEAR_DOOR_ANGLE * smoothf(0, 1, open), axis: d.axis) }
+        // bay doors: quick hydraulic swing with a slight overshoot as they hit the stops
+        let bo = bayOpen, ease = bo < 1 ? smoothf(0, 1, bo) : 1
+        let kick = bo > 0.7 ? sin((bo - 0.7) / 0.3 * .pi) * 0.04 : 0
+        for d in bayDoors.values { d.pivot.simdOrientation = simd_quatf(angle: d.sign * Aircraft.BAY_DOOR_ANGLE * (ease + kick), axis: d.axis) }
         let thr = st.crashed ? 0 : st.throttle
         exhaust.opacity = CGFloat(max(0, thr - 0.82) * 1.6); exhaust.simdScale = SIMD3(repeating: 0.45 + 0.4 * thr)     // only a hint of flame near full power
-        (heat.geometry?.firstMaterial)?.emission.intensity = CGFloat(0.03 + 0.5 * thr * thr)
+        let hot = max(0, thr - 0.55) / 0.45
+        (heat.geometry?.firstMaterial)?.emission.intensity = CGFloat(0.6 * hot * hot)         // turbine face only glows at high power
         strobe.isHidden = fmodf(time, 1.2) > 0.08
         let vort = st.g > 3.2 && !st.onGround ? (st.g - 3.2) * 260 : 0
         vortexR.birthRate = CGFloat(vort); vortexL.birthRate = CGFloat(vort)
@@ -349,13 +451,22 @@ final class Aircraft {
 
     // MARK: stores
     func release(st: SimState) -> Bool {
-        guard !st.onGround, let key = Aircraft.releaseOrder.first(where: { stores[$0]?.released == false }), let s = stores[key] else { return false }
+        guard !st.onGround, let key = Aircraft.releaseOrder.first(where: { stores[$0]?.released == false && stores[$0]?.pending == false }), let s = stores[key] else { return false }
+        if s.internalBay && bayOpen < 0.98 { s.pending = true; return true }        // doors first; it leaves when they are open
+        launch(s, st: st)
+        return true
+    }
+
+    private func launch(_ s: Store, st: SimState) {
+        s.pending = false
         let wp = s.node.simdWorldPosition, wq = s.node.simdWorldOrientation
         s.node.removeFromParentNode()
         root.parent?.addChildNode(s.node)
         s.node.simdWorldPosition = wp; s.node.simdWorldOrientation = wq
         let r = wp - st.pos
-        s.vel = st.vel + simd_cross(st.w, r) - st.q.act(SIMD3(0, 1, 0)) * 2.5
+        // pylon stores drop off their racks; bay stores are kicked clear of the airflow by the ejector pistons
+        s.vel = st.vel + simd_cross(st.w, r) - st.q.act(SIMD3(0, 1, 0)) * (s.internalBay ? 6.5 : 2.5)
+        if s.internalBay { bayHold = 1.3 }
         s.released = true; s.t = 0; s.goal = nil
         let fl = SCNPlane(width: 1.6, height: 1.6)
         let fm = SCNMaterial(); fm.lightingModel = .constant; fm.diffuse.contents = Tex.glow; fm.blendMode = .add; fm.writesToDepthBuffer = false
@@ -372,10 +483,17 @@ final class Aircraft {
         ps.propertyControllers = [.size: SCNParticlePropertyController(animation: sz), .opacity: SCNParticlePropertyController(animation: op)]
         let emitter = SCNNode(); emitter.simdPosition = SIMD3(0, 0, 3.6); s.node.addChildNode(emitter); emitter.addParticleSystem(ps)
         s.smoke = ps
-        return true
     }
 
     func updateStores(st: SimState, dt: Float) {
+        // weapons bay doors: open while a bay store is waiting or has just left, then close
+        let waiting = stores.values.contains { $0.pending }
+        bayHold = max(0, bayHold - dt)
+        let target: Float = (waiting || bayHold > 0 || bayForce) ? 1 : 0
+        let prevBay = bayOpen
+        bayOpen = clampf(bayOpen + (target > bayOpen ? 1 : -1) * dt / Aircraft.BAY_DOOR_TIME, 0, 1)
+        if (prevBay < 1 && bayOpen >= 1) || (prevBay > 0 && bayOpen <= 0) { thunk += 0.45 }
+        if bayOpen >= 0.98, let s = Aircraft.releaseOrder.compactMap({ stores[$0] }).first(where: { $0.pending }) { launch(s, st: st) }
         for s in stores.values where s.released && !s.node.isHidden {
             s.t += dt
             let t = s.t, n = s.node
@@ -406,10 +524,11 @@ final class Aircraft {
     }
 
     func resetStores() {
+        bayOpen = 0; bayHold = 0
         for s in stores.values {
             s.node.removeFromParentNode(); root.addChildNode(s.node)
             s.node.simdPosition = s.home; s.node.simdOrientation = simd_quatf(ix: 0, iy: 0, iz: 0, r: 1)
-            s.node.isHidden = false; s.released = false; s.t = 0
+            s.node.isHidden = false; s.released = false; s.pending = false; s.t = 0
             for (piv, fold) in s.wings { piv.isHidden = true; piv.simdEulerAngles.y = fold }
             for m in s.folded { m.isHidden = false }
             s.flame?.removeFromParentNode(); s.flame = nil
@@ -418,5 +537,5 @@ final class Aircraft {
             s.smoke = nil
         }
     }
-    var storesLeft: Int { stores.values.filter { !$0.released }.count }
+    var storesLeft: Int { stores.values.filter { !$0.released && !$0.pending }.count }
 }
