@@ -571,9 +571,10 @@ MATERIAL_COLORS = {
     'Dark Grey': 'nozzle', 'Black Rubber': 'tyre', 'Red Rubber': 'strut', 'Aluminum': 'duct',
     'Brass': 'duct', 'Red Plastic': 'body', 'Interior Storage': 'body', 'FlameRed': 'body',
 }
-STORE_NAMES = {'Baracuda 3 +4', 'Baracuda 5 + 6'}
+STORE_NAMES = {'Baracuda 3 +4', 'Baracuda 5 + 6', 'Baracuda 1', 'Baracuda 2'}
+INTERNAL_STORES = {'Baracuda 1', 'Baracuda 2'}          # carried side by side in the belly weapons bay ('Interior Storage')
 SKIP_NAMES = {'Interior Storage', 'Avionics Bay', 'Fuel Tank', 'Wing Fuel Tanks', 'Additional Fuel Tank',
-              'AE3007', 'PropGeom', 'Nose Sensors', 'Baracuda 1', 'Baracuda 2'}
+              'AE3007', 'PropGeom', 'Nose Sensors'}
 S_MIRROR = np.diag([1.0, -1.0, 1.0])
 P3 = np.array([[0, 1, 0], [0, 0, 1], [1, 0, 0]], float)      # vsp (x aft, y right, z up) -> three (x right, y up, z aft)
 
@@ -700,6 +701,8 @@ def main(src, dst, cg_x=14.9, cg_z=2.2):
                 Mr = geom_matrix(store_root.find('ParmContainer'))
                 o = Mr[:3, 3] @ S.T
                 extra = dict(store=f"{nm(store_root)}|{s}", origin=[round(x, 4) for x in to3(o[None])[0]])
+                if nm(store_root) in INTERNAL_STORES:
+                    extra['internal'] = True
                 if deploy_wing:
                     piv = M[:3, 3] @ S.T
                     extra.update(deploy=True, pivot=[round(x, 4) for x in to3(piv[None])[0]])
@@ -764,8 +767,25 @@ def main(src, dst, cg_x=14.9, cg_z=2.2):
         flag = '  <-- check' if err > 0.25 else ''
         print(f'  {err:6.3f}  {tn:9s} {name[:28]:28s} mine={mine} vsp={vsp}{flag}', file=sys.stderr)
 
+    # weapons bay: the 'Interior Storage' volume, trimmed to the two internal missiles (+ ejector clearance)
+    meta_bay = None
+    st_geoms = [g for g in geoms if nm(g) in INTERNAL_STORES]
+    ist = next((g for g in geoms if nm(g) == 'Interior Storage'), None)
+    if st_geoms and ist is not None:
+        bbs = []
+        for g in st_geoms:
+            for k in [g] + [c for c in geoms if g in ancestors(c)]:
+                b = k.find('ParmContainer/BBox')
+                bbs.append([pv(b, 'X_Min'), pv(b, 'X_Min') + pv(b, 'X_Len'), pv(b, 'Z_Min'), pv(b, 'Z_Min') + pv(b, 'Z_Len')])
+        bbs = np.array(bbs)
+        ib = ist.find('ParmContainer/BBox')
+        x0, x1 = bbs[:, 0].min() - 0.25, bbs[:, 1].max() + 0.3            # vsp ft
+        hw = pv(ib, 'Y_Len') / 2
+        ztop = min(pv(ib, 'Z_Min') + pv(ib, 'Z_Len'), bbs[:, 3].max() + 0.3)
+        a, b = to3(np.array([[x0, hw, ztop], [x1, -hw, ztop]]))
+        meta_bay = dict(x=round(float(abs(a[0])), 4), z0=round(float(a[2]), 4), z1=round(float(b[2]), 4), ytop=round(float(a[1]), 4))
     meta = dict(source='MT4.vsp3', units='m', frame='x right, y up, -z forward', cg_vsp_ft=cg.tolist(),
-                triangles=ntri)
+                triangles=ntri, bay=meta_bay)
     with open(dst, 'w') as fh:
         fh.write('window.MANTIS_MODEL=')
         json.dump(dict(meta=meta, parts=parts, gear=gear_out), fh, separators=(',', ':'))

@@ -91,8 +91,9 @@ final class CameraRig {
             var off = SIMD3<Float>(sinf(y) * cosf(p), sinf(p), cosf(y) * cosf(p)) * d
             if st.onGround && !st.crashed {             // runway shake
                 shakeT += dt
-                let a = min(simd_length(st.vel) / 80, 1) * 0.035
-                off += SIMD3(sinf(shakeT * 47) * a, sinf(shakeT * 61 + 1) * a, 0)
+                // a low rumble: frequencies well below the frame rate, so motion blur smears it instead of speckling
+                let a = min(simd_length(st.vel) / 80, 1) * 0.022
+                off += SIMD3(sinf(shakeT * 9.3) * a, (sinf(shakeT * 13.1 + 1) + 0.5 * sinf(shakeT * 21.7)) * a, 0)
             }
             var pos = P + off
             pos.y = max(pos.y, Terrain.surface(pos.x, pos.z) + 1.5)

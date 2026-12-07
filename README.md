@@ -5,7 +5,7 @@ A third-person flight simulator of the **MANTIS MT-4**, a V-tail jet UAV, built 
 
 - a **native macOS app** (Swift, SceneKit/Metal, MetalFX) that flies over the **real Bernese Oberland** — Meiringen air
   base, Lake Brienz, Eiger, Mönch and Jungfrau — built from Swiss federal lidar terrain and aerial photography, under a
-  photographed sky, with full **PS5 DualSense** support (adaptive triggers, haptics, light bar);
+  photographed sky, with full **PS4 DualShock 4** and **PS5 DualSense** support (light bar, rumble, touchpad; adaptive triggers on the DualSense);
 - a **browser version** (three.js) that runs anywhere (still on the original procedural island).
 
 No OpenVSP install is needed: a small Python converter rebuilds the aircraft from the `.vsp3` file itself.
@@ -36,9 +36,16 @@ open build/MANTIS.app
 ```
 
 ### What's in it
-- **Aircraft:** 458k-triangle mesh rebuilt from the VSP file, 8K tri-planar livery with engraved panel lines and
-  rivets, hinged control surfaces, landing gear that folds on real hinges into bays with sequenced doors,
-  four releasable stores (drop → wings unfold → motor lights → smoke trail).
+- **Aircraft:** 611k-triangle mesh rebuilt from the VSP file, 8K tri-planar livery with engraved panel lines and
+  rivets, weathered procedurally in the shader (satin-paint grain, panel tone variation, flow streaks heavier underneath,
+  exhaust soot, leading-edge erosion with bare-metal chips), a titanium heat-tinted nozzle, hinged control surfaces.
+- **Weapons:** six Barracudas — four on wing pylons and two side by side in the **internal weapons bay** (the VSP
+  *Interior Storage* volume). The bay is cut cleanly into the belly skin, lined, framed and fitted with ejector racks; its
+  doors swing open on outboard hinges, the missile is kicked clear, and the doors close again.
+- **Landing gear:** oleo-pneumatic struts that compress with the load (chrome pistons, torque links, forged axle carriers,
+  brake discs and calipers), nose-wheel steering on the ground, tyres that flatten under load with tread grooves, wheel
+  spin-up smoke and chirp on touchdown, gear and door clunks, a strut rebound at the down-lock. The gear folds on real
+  hinges into wells beside the weapons bay, behind sequenced doors.
 - **World:** 524 km of real terrain around the real runway 10/28 of Meiringen air base (LSMM).
   - *Terrain:* swissALTI3D lidar over the 41 km core (10 m mesh, 2 m and 5 m normal maps), Copernicus DEM beyond; the
     mesh is displaced on the GPU and sinks behind the horizon with the earth's curvature.
@@ -58,29 +65,44 @@ open build/MANTIS.app
 
 ### Controls
 
-| Action | DualSense | Keyboard |
+| Action | DualShock 4 / DualSense | Keyboard |
 |---|---|---|
 | Pitch / roll | Left stick | W/S, A/D (or arrows) |
 | Rudder | L1 / R1 | Q / E |
 | Throttle up / down | R2 / L2 (L2 also brakes) | Shift / X |
-| Release payload | ✕ | K or Return |
+| Release payload (pylons first, then the bay) | ✕ | K or Return |
 | Landing gear | ◯ | G |
 | Flaps | ▢ | F |
 | Camera mode | △ | C |
 | Look around | Right stick (R3 re-centres) | Mouse drag, wheel to zoom |
 | Pitch trim | D-pad ↑/↓ | [ ] |
 | Flight assist on/off | L3 | V |
-| Pause / reset | Options / Create | P / R |
+| Menu (pauses a flight) | Options (PS too, when macOS hands it over) | Esc |
+| Reset | Share / Create | R |
+| Pause | — (the Options menu pauses) | P |
 | HUD | Touchpad click | U |
 
-Pair the DualSense in **System Settings → Bluetooth** (hold PS + Create until the light bar flashes).
+Pair the controller in **System Settings → Bluetooth**: hold PS + Share (DualShock 4) or PS + Create (DualSense) until the
+light bar flashes. On a DualShock 4 the sticks get a wider dead zone, the triggers ignore their resting slack and the rumble is
+re-tuned for its two motors. The light bar shows gear state (green down, amber moving, white up, red stall / crash) and
+glows blue in the menu. macOS reserves the PS button for Launchpad / Game Center; the app asks for it, but **Options** is the
+menu button that always works. If PS still opens Launchpad, set **System Settings → Game Controllers → DUALSHOCK 4 → Home
+button** to off.
 The app declares the games category, so macOS Game Mode lowers Bluetooth latency in full screen.
+
+The app opens on a **home menu** over the jet flying behind it: **Fly** puts you on the runway; **Display mode** hands it to
+the autopilot for as long as the app runs — rolling take-off, gear up, along the valley floor over Lake Brienz and back, aileron
+rolls, a pylon salvo and a weapons-bay salvo, cinematic camera cuts — then it fades out and starts again re-armed every few
+minutes (and after any mishap). Esc / Options returns to the menu; in a flight it pauses behind the menu (Resume,
+Restart, Display mode, Quit; Options or ◯ again resumes). `MANTIS_START=display` launches straight into display
+mode (for a screen on a wall); `MantisSim --display-test 20` soak-tests it headless for 20 simulated minutes.
 
 You start on runway 28 facing the lake. The valley is narrow and the walls are 2,000 m high — climb straight ahead over the water.
 
 ### Flight dynamics
 Six-degree-of-freedom rigid body (Euler's equations with gyroscopic coupling), lift/drag with stall and
-post-stall, ground effect, compressibility drag, landing-gear contact with brakes and nose-wheel steering.
+post-stall, ground effect, compressibility drag, landing-gear contact with brakes and nose-wheel steering. The struts are
+modelled as oleo-pneumatic: a progressive air spring and orifice damping that is firmer on rebound than on compression.
 
 | Derivative | Value | Derivative | Value |
 |---|---|---|---|
@@ -139,6 +161,7 @@ Headless stills, the standard test views and a frame-time benchmark:
 MANTIS_RESOURCES=native/Resources native/.build/release/MantisSim --snapshot out.png --at -9000,2200,500,250 --cam 1
 tools/shots.sh /tmp/shots                # ground, air, valley, lake, high, eiger, town, low, close, village → contact sheet
 MANTIS_RESOURCES=native/Resources native/.build/release/MantisSim --bench
+MANTIS_RESOURCES=native/Resources native/.build/release/MantisSim --film out.mp4 --audio music.wav   # 30 s scripted showcase film
 ```
 
 (`--at` is x, z, height above ground and true heading; the Eiger is at about −7800, 18500.)
@@ -146,7 +169,7 @@ MANTIS_RESOURCES=native/Resources native/.build/release/MantisSim --bench
 ## Aircraft pipeline
 
 ```
-data/MT4.vsp3 ──vsp2mesh.py──▶ model.js ──gearfit.py──▶ model.js (+ gear hinges)
+data/MT4.vsp3 ──vsp2mesh.py──▶ model.js ──gearfit.py──▶ (+ gear hinges) ──weaponbay.py──▶ model.js (+ weapons bay)
                                               │
                                               ├──▶ index.html (web)
                                               └──export_native.py──▶ native/Resources/mantis.bin + mantis.json
@@ -155,14 +178,18 @@ data/MT4.vsp3 ──vsp2mesh.py──▶ model.js ──gearfit.py──▶ mode
 - `tools/vsp2mesh.py` rebuilds every visible component from the VSP parameters (fuselage cross-sections with
   Hermite skinning, wing sections and airfoils, custom ducts/cones/boxes, gear, control surfaces, stores) and checks
   each part against the bounding boxes stored in the file. `MANTIS_DETAIL=2` doubles the tessellation.
-- `tools/gearfit.py` finds single-hinge gear folds that stow the wheels fully inside the fuselage.
+- `tools/gearfit.py` finds single-hinge gear folds that stow the wheels fully inside the fuselage and clear of the
+  weapons bay.
+- `tools/weaponbay.py` clips the belly skin exactly at the bay outline, turns the cut-out into two hinged doors (outer
+  skin, primer inner face, edge thickness, 4 mm gap) and builds the bay liner, frames and ejector racks.
 - `tools/export_native.py` packs the mesh for the native app.
 
 Regenerate everything:
 
 ```bash
-python3 tools/vsp2mesh.py data/MT4.vsp3 model.js && python3 tools/gearfit.py model.js
+python3 tools/vsp2mesh.py data/MT4.vsp3 model.js && python3 tools/gearfit.py model.js && python3 tools/weaponbay.py model.js
 MANTIS_DETAIL=2 python3 tools/vsp2mesh.py data/MT4.vsp3 /tmp/hd.js && python3 tools/gearfit.py /tmp/hd.js \
+  && python3 tools/weaponbay.py /tmp/hd.js \
   && python3 tools/export_native.py /tmp/hd.js native/Resources/mantis.bin native/Resources/mantis.json
 ```
 

@@ -30,6 +30,25 @@ TREES = [  # id, kind, model directory, blend file, object
 BLENDER = os.environ.get("BLENDER", "blender")
 
 
+def fetch_model(mdir, blend):
+    """download a Poly Haven model's .blend (1k) and the textures it references, unless already cached"""
+    d = os.path.join(C.CACHE, "models", mdir)
+    if os.path.exists(os.path.join(d, blend)):
+        return
+    import requests
+    s = requests.Session(); s.headers["User-Agent"] = C.UA
+    f = s.get(f"https://api.polyhaven.com/files/{mdir}", timeout=60).json()["blend"]["1k"]["blend"]
+    items = [(blend, f["url"])] + [(rel, inc["url"]) for rel, inc in f.get("include", {}).items()]
+    for rel, url in items:
+        path = os.path.normpath(os.path.join(d, rel))
+        if not path.startswith(os.path.normpath(d) + os.sep):
+            raise ValueError(f"unexpected path in Poly Haven listing: {rel}")
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        r = s.get(url, timeout=600); r.raise_for_status()
+        open(path, "wb").write(r.content)
+    print(f"downloaded {mdir} ({len(items)} files)")
+
+
 def fill(rgb, a):
     """extend colours into the transparent surroundings so filtering never pulls in black"""
     out = rgb.copy()
@@ -118,6 +137,7 @@ def main():
     for tid, kind, mdir, blend, obj in TREES:
         src = os.path.join(C.CACHE, "trees", tid)
         if not os.path.exists(os.path.join(src, "info.json")):
+            fetch_model(mdir, blend)
             subprocess.run([BLENDER, "-b", os.path.join(C.CACHE, "models", mdir, blend), "-P", os.path.join(os.path.dirname(__file__), "bake_trees.py"),
                             "--", obj, src, str(PX)], check=True, stdout=subprocess.DEVNULL)
         if only and tid not in only:

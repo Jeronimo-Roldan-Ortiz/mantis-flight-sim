@@ -12,7 +12,7 @@ class Handler(SimpleHTTPRequestHandler):
         super().__init__(*a, directory=ROOT, **kw)
 
     def do_POST(self):
-        m = re.fullmatch(r'/upload/([A-Za-z0-9_.-]{1,80}\.(mp4|webm|png|json))', self.path)
+        m = re.fullmatch(r'/upload/([A-Za-z0-9_.-]{1,80}\.(mp4|webm|png|json|wav))', self.path)
         if not m:
             self.send_error(400, 'bad name')
             return

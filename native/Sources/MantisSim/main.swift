@@ -16,9 +16,14 @@ final class Game: NSObject, SCNSceneRendererDelegate {
     let input: InputManager?
     let audio: EngineAudio?
     let hud = HUDModel()
+    private var lastFade: Double = -1
     private var lastTime: Double = -1, acc: Float = 0, hudT: Float = 0, fbT: Float = 0, frames = 0, fpsT: Float = 0, fps = 0
     private let boom = SCNNode()
     var scripted: ((Float) -> Void)?             // snapshot scenarios drive controls through this
+    /// home menu / flying / display mode (sim-thread copy; mirrored to the HUD model)
+    private(set) var screen: HUDModel.Screen = .fly
+    private var menuIndex = 0
+    lazy var director = ShowcaseDirector()
 
     init(interactive: Bool) throws {
         store = try ModelStore()
@@ -75,7 +80,86 @@ final class Game: NSObject, SCNSceneRendererDelegate {
         case .sas: st.sas.toggle(); input?.haptics.transient(0.4, 0.8)
         case .hud: DispatchQueue.main.async { self.hud.showHUD.toggle() }
         case .help: DispatchQueue.main.async { self.hud.showHelp.toggle() }
+        default: break
         }
+    }
+
+    // MARK: home menu / display mode
+    /// what a menu row does; the row list depends on where the menu was opened from
+    enum MenuItem { case resume, fly, restart, display, quit }
+    /// the menu was opened from a flight, which waits frozen behind it (Resume returns to it)
+    private var flightPaused = false
+    private var menuItems: [MenuItem] { flightPaused ? [.resume, .restart, .display, .quit] : [.fly, .display, .quit] }
+
+    func enterMenu() {
+        flightPaused = false
+        menuIndex = screen == .display ? 1 : 0            // from display mode, its own row stays selected
+        if screen != .display { director.begin(self) }     // at launch: the showcase starts behind the menu
+        screen = .menu
+        publishScreen()
+    }
+    /// Options / Esc in flight: freeze the flight behind the menu
+    private func pauseToMenu() {
+        flightPaused = true; st.paused = true; menuIndex = 0
+        screen = .menu
+        publishScreen()
+    }
+    /// straight into display mode (kiosk use: MANTIS_START=display)
+    func startDisplay() { enterMenu(); choose(.display) }
+    private func pick(_ i: Int) { let it = menuItems; if it.indices.contains(i) { menuIndex = i; choose(it[i]) } }
+    private func choose(_ item: MenuItem) {
+        switch item {
+        case .resume:
+            flightPaused = false; st.paused = false; screen = .fly
+        case .fly, .restart:
+            flightPaused = false
+            screen = .fly
+            reset()
+            rig.mode = 0; rig.yaw = 0; rig.pitch = 0.16; rig.cam.wantsDepthOfField = false
+        case .display:
+            if flightPaused { flightPaused = false; st.paused = false; director.begin(self) }
+            screen = .display
+            DispatchQueue.main.async { self.hud.showHint = true }
+            DispatchQueue.main.asyncAfter(deadline: .now() + 4) { self.hud.showHint = false }
+        case .quit:
+            DispatchQueue.main.async { NSApp.terminate(nil) }
+        }
+        publishScreen()
+    }
+    private func route(_ a: Action) {
+        if Aircraft.debug { print("action \(a) on \(screen)"); fflush(stdout) }
+        switch screen {
+        case .fly:
+            if a == .menu { pauseToMenu() } else { perform(a) }
+        case .menu:
+            let n = menuItems.count
+            switch a {
+            case .navUp: menuIndex = (menuIndex + n - 1) % n; publishScreen()
+            case .navDown: menuIndex = (menuIndex + 1) % n; publishScreen()
+            case .release: pick(menuIndex)                    // Return / K / ✕
+            case .pick(let i): pick(i)
+            case .focus(let i): menuIndex = i
+            case .menu, .pause: if flightPaused { choose(.resume) }     // Options again: back to the flight
+            case .gear: if flightPaused { choose(.resume) }             // ◯: back
+            default: break
+            }
+        case .display:
+            if a == .menu || a == .release { enterMenu() }
+            if case .pick(let i) = a { pick(i) }
+        }
+    }
+    private func publishScreen() {
+        let sc = screen, mi = menuIndex
+        let rows: [(String, String)] = menuItems.map {
+            switch $0 {
+            case .resume: return ("Resume", "Back to the flight")
+            case .fly: return ("Fly", "Take off from Meiringen and fly it yourself")
+            case .restart: return ("Restart", "Back to the runway, re-armed")
+            case .display: return ("Display mode", "Sit back: the jet flies, fires and loops on its own")
+            case .quit: return ("Quit", "")
+            }
+        }
+        DispatchQueue.main.async { self.hud.screen = sc; self.hud.menuIndex = mi; self.hud.menuItems = rows }
     }
 
     // MARK: per frame
@@ -105,14 +189,19 @@ final class Game: NSObject, SCNSceneRendererDelegate {
     func tick(dt: Float, now: Double) {
         var look = SIMD2<Float>(0, 0), mouse = SIMD2<Float>(0, 0), scroll: Float = 0
         if let input {
-            for a in input.drainActions() { perform(a) }
+            for a in input.drainActions() { route(a) }
             mouse = input.mouseDelta; input.mouseDelta = .zero
             scroll = input.scrollDelta; input.scrollDelta = 0
             let (inp, l) = input.poll(onGround: st.onGround)
-            look = l
-            if !st.paused && !st.crashed { fm.applyInput(st, inp, dt: dt) }
+            if screen == .fly {
+                look = l
+                if !st.paused && !st.crashed { fm.applyInput(st, inp, dt: dt) }
+            } else { mouse = .zero; scroll = 0 }
         }
+        let showcase = screen != .fly && !flightPaused          // the display-mode flight runs behind the menu
+        if showcase && st.paused { st.paused = false }
         if !st.paused {
+            if showcase { director.preStep(self, dt: dt) }
             scripted?(st.time)
             if !st.crashed {
                 acc += dt
@@ -125,17 +214,28 @@ final class Game: NSObject, SCNSceneRendererDelegate {
         handleEvents()
         aircraft.update(st: st, dt: st.paused ? 0 : dt, time: st.time)
         rig.update(st, dt: dt, look: look, mouse: mouse, scroll: scroll)
+        if showcase { director.camera(self, dt: dt) }
+        let fadeNow = showcase ? Double(director.fade) : 0
+        if abs(fadeNow - lastFade) > 0.004 { lastFade = fadeNow; DispatchQueue.main.async { self.hud.fade = fadeNow } }
         world.sun.simdPosition = st.pos
         world.scenery.update(dt: st.paused ? 0 : dt, camera: rig.node.simdWorldPosition)
         world.clouds.update(camera: rig.node.simdWorldPosition)
         world.dome.node.simdPosition = rig.node.simdWorldPosition
         // feedback
-        if let input {
+        input?.setIdle(screen != .fly || st.paused)
+        if let input, screen == .fly {
             fbT += dt
             if fbT > 0.1 { fbT = 0; input.feedback(st: st) }
             input.haptics.update(st: st, now: now)
         }
-        if let audio { audio.throttle = st.throttle; audio.speed = simd_length(st.vel); audio.alive = (st.crashed || st.paused) ? 0 : 1 }
+        if let audio {
+            audio.throttle = st.throttle; audio.speed = simd_length(st.vel); audio.alive = (st.crashed || st.paused) ? 0 : 1
+            audio.onGround = st.onGround; audio.gearMoving = st.gear > 0.001 && st.gear < 0.999 && st.gear != st.gearCmd
+            if aircraft.thunk > 0 { audio.thunkCue = min(1, aircraft.thunk) }
+            if aircraft.chirp > 0 { audio.chirpCue = aircraft.chirp }
+        }
+        if aircraft.chirp > 0 { input?.haptics.transient(min(1, 0.3 + aircraft.chirp), 0.9) }
+        aircraft.thunk = 0; aircraft.chirp = 0
         frames += 1; fpsT += dt
         if fpsT >= 0.5 { fps = Int(Float(frames) / fpsT); frames = 0; fpsT = 0 }
         hudT += dt
@@ -169,7 +269,7 @@ final class Game: NSObject, SCNSceneRendererDelegate {
         s.throttle = st.throttle; s.gear = st.gear; s.flaps = st.flapCmd; s.brake = st.brake > 0.05; s.park = st.park
         s.sas = st.sas; s.stores = aircraft.storesLeft; s.trim = st.trim; s.cam = CameraRig.modes[rig.mode]
         s.stall = abs(st.alpha) > 15 * DEG * 0.9 && !st.onGround && simd_length(st.vel) > 5
-        s.crashed = st.crashed; s.paused = st.paused; s.pad = input?.controller != nil ? (input?.dualSense != nil ? "DualSense connected" : input!.controllerName) : ""
+        s.crashed = st.crashed; s.paused = st.paused; s.pad = input?.padLabel ?? ""
         s.fps = fps
         if simd_length(st.vel) > 15 {
             let vb = st.q.inverse.act(st.vel)
@@ -220,6 +320,12 @@ final class PassThroughHost<V: View>: NSHostingView<V> {
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
+/// takes the mouse only while the home menu is up (so camera dragging still reaches the 3D view in flight)
+final class MenuHost: NSHostingView<MenuView> {
+    var model: HUDModel?
+    override func hitTest(_ point: NSPoint) -> NSView? { model?.screen == .menu ? super.hitTest(point) : nil }
+}
+
 final class AppDelegate: NSObject, NSApplicationDelegate {
     var window: NSWindow!
     var game: Game!
@@ -232,6 +338,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let st = game.st
             st.pos = Terrain.rw(Terrain.rwLen + 1500, 0, up: 450); st.vel = Terrain.rwDir * 130; st.throttle = 0.62; st.park = false
             st.gear = 0; st.gearCmd = 0; st.flapCmd = 0; st.flaps = 0; st.onGround = false
+        }
+        if ProcessInfo.processInfo.environment["MANTIS_DEMO"] == "landing" {      // short final, wheels stopped (touchdown self-test)
+            let st = game.st
+            st.pos = Terrain.rw(600, 0, up: 4.5); st.vel = Terrain.rwDir * 62 + SIMD3(0, -2.3, 0); st.throttle = 0.15; st.park = false
+            st.q = simd_quatf(angle: -Terrain.rwHeading, axis: SIMD3(0, 1, 0)) * simd_quatf(angle: 4 * DEG, axis: SIMD3(1, 0, 0))
+            st.gear = 1; st.gearCmd = 1; st.onGround = false
+            st.paused = true                                  // wait for shaders to compile, so the touchdown is seen in real time
+            DispatchQueue.main.asyncAfter(deadline: .now() + 5) { st.paused = false }
         }
         let frame = NSRect(x: 0, y: 0, width: 1600, height: 1000)
         window = NSWindow(contentRect: frame, styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
@@ -247,8 +361,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         view.autoresizingMask = [.width, .height]
         let host = PassThroughHost(rootView: HUDView(m: game.hud))
         host.frame = frame; host.autoresizingMask = [.width, .height]
+        let menu = MenuHost(rootView: MenuView(m: game.hud))
+        menu.model = game.hud; menu.frame = frame; menu.autoresizingMask = [.width, .height]
+        game.input?.onPadChange = { [weak self] k in self?.game.hud.pad = k.rawValue }
+        game.hud.onFocus = { [weak self] i in self?.game.input?.enqueue(.focus(i)) }
+        game.hud.onPick = { [weak self, weak view] i in
+            self?.game.input?.enqueue(.pick(i))
+            if let v = view { self?.window.makeFirstResponder(v) }
+        }
         let container = NSView(frame: frame)
-        container.addSubview(view); container.addSubview(host)
+        container.addSubview(view); container.addSubview(host); container.addSubview(menu)
+        if ProcessInfo.processInfo.environment["MANTIS_START"] == "display" { game.startDisplay() }
+        else if ProcessInfo.processInfo.environment["MANTIS_DEMO"] == nil { game.enterMenu() }
         window.contentView = container
         window.center()
         window.makeKeyAndOrderFront(nil)
@@ -259,8 +383,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 }
 
 // MARK: - headless snapshot mode (verification + stills)
-//   MantisSim --snapshot out.png [--scenario ground|air|gear|release] [--cam 0..4] [--yaw r] [--pitch r] [--dist m]
-//             [--seconds s] [--size 1600x900] [--gear f]
+//   MantisSim --snapshot out.png [--scenario ground|air|gear|release|landing|takeoff] [--cam 0..4] [--yaw r] [--pitch r] [--dist m]
+//             [--seconds s] [--size 1600x900] [--gear f] [--bay] [--releases n] [--release-at s-before-end]
 
 func runSnapshot(_ args: [String]) {
     func arg(_ k: String) -> String? { args.firstIndex(of: k).flatMap { $0 + 1 < args.count ? args[$0 + 1] : nil } }
@@ -280,6 +404,10 @@ func runSnapshot(_ args: [String]) {
             st.gear = scenario == "gear" ? 0.5 : 0; st.gearCmd = st.gear; st.flapCmd = 0; st.flaps = 0; st.onGround = false
         case "takeoff":
             st.park = false; st.throttle = 1
+        case "landing":                 // wheels stopped, ~2 m above the runway, sinking: touchdown after ~0.6 s
+            st.pos = Terrain.rw(600, 0, up: 3.5); st.vel = Terrain.rwDir * 62 + SIMD3(0, -2.3, 0); st.throttle = 0.15; st.park = false
+            st.q = simd_quatf(angle: -Terrain.rwHeading, axis: SIMD3(0, 1, 0)) * simd_quatf(angle: 4 * DEG, axis: SIMD3(1, 0, 0))
+            st.gear = 1; st.gearCmd = 1; st.onGround = false
         default: break
         }
         if let g = arg("--gear"), let gv = Float(g) { st.gear = gv; st.gearCmd = gv }
@@ -296,10 +424,13 @@ func runSnapshot(_ args: [String]) {
         game.rig.lastLook = 0
         let fps: Float = 30
         var released = false
+        if args.contains("--bay") { game.aircraft.bayForce = true }          // hold the weapons bay doors open
+        let nRel = Int(arg("--releases") ?? "2") ?? 2
+        let relAt = Float(arg("--release-at") ?? "3") ?? 3
         for i in 0..<Int(seconds * fps) {
-            if scenario == "release" && !released && Float(i) / fps > seconds - 3.0 {
+            if scenario == "release" && !released && Float(i) / fps > seconds - relAt {
                 released = true
-                game.perform(.release); game.perform(.release)
+                for _ in 0..<nRel { game.perform(.release) }
             }
             if scenario == "gear" { st.gearCmd = st.gear }    // freeze the gear where requested
             game.tick(dt: 1 / fps, now: Double(i) / Double(fps))
@@ -405,6 +536,8 @@ func runFDMTest(_ direct: Bool) {
 
 let args = CommandLine.arguments
 if args.contains("--fdmtest") { runFDMTest(args.contains("--direct")) }
+if args.contains("--film") { runFilm(args) }
+if args.contains("--display-test") { runDisplayTest(args) }
 if args.contains("--bench") {
     _ = NSApplication.shared
     runBench(args)
