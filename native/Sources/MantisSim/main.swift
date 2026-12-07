@@ -43,7 +43,7 @@ final class Game: NSObject, SCNSceneRendererDelegate {
     }
 
     func reset() {
-        st.reset(); fm.mass = fm.mass0; aircraft.resetStores(); boom.isHidden = true
+        st.reset(); fm.storeMass = 6 * MantisData.storeMass; aircraft.resetStores(); boom.isHidden = true
         boom.particleSystems?.forEach { $0.reset() }
         aircraft.root.isHidden = false
         rig.dir = Terrain.rwDir
@@ -72,7 +72,7 @@ final class Game: NSObject, SCNSceneRendererDelegate {
         case .gear: if !st.crashed { st.gearCmd = st.gearCmd > 0.5 ? 0 : 1 }
         case .flaps: st.flapCmd = (st.flapCmd + 1) % 3
         case .release:
-            if !st.crashed && aircraft.release(st: st) { fm.mass -= 160; input?.haptics.transient(1.0, 0.75); st.events.append("release") }
+            if !st.crashed && aircraft.release(st: st) { fm.storeMass = max(0, fm.storeMass - MantisData.storeMass); input?.haptics.transient(1.0, 0.75); st.events.append("release") }
         case .camera: rig.cycle(st)
         case .cameraReset: rig.yaw = 0; rig.pitch = 0.16
         case .reset: reset()
@@ -210,6 +210,9 @@ final class Game: NSObject, SCNSceneRendererDelegate {
             } else { st.crashT += dt; st.time += dt }
             for (i, u) in aircraft.gear.enumerated() where i < fm.lastCompress.count { u.compress = fm.lastCompress[i] }
             aircraft.updateStores(st: st, dt: dt)
+            // open weapons-bay doors. (The report's C_D0 is the polar it flies the loaded outbound cruise with,
+            // so the stores themselves add nothing on top of it.)
+            fm.extraCD = 0.004 * aircraft.bayOpen
         }
         handleEvents()
         aircraft.update(st: st, dt: st.paused ? 0 : dt, time: st.time)
@@ -265,10 +268,10 @@ final class Game: NSObject, SCNSceneRendererDelegate {
         let rightH = simd_normalize(simd_cross(fwd, SIMD3(0, 1, 0)))
         s.roll = atan2f(simd_dot(st.up, rightH) * -1, simd_dot(st.up, SIMD3(0, 1, 0)))
         s.heading = (atan2f(fwd.x, -fwd.z) / DEG + 360).truncatingRemainder(dividingBy: 360)
-        s.kias = st.kias; s.alt = st.pos.y * FTM; s.vs = st.vel.y * FTM * 60; s.g = st.g; s.aoa = st.alpha / DEG; s.mach = simd_length(st.vel) / 340
+        s.kias = st.kias; s.alt = st.pos.y * FTM; s.vs = st.vel.y * FTM * 60; s.g = st.g; s.aoa = st.alpha / DEG; s.mach = st.mach; s.fuel = st.fuel / MantisData.lb
         s.throttle = st.throttle; s.gear = st.gear; s.flaps = st.flapCmd; s.brake = st.brake > 0.05; s.park = st.park
         s.sas = st.sas; s.stores = aircraft.storesLeft; s.trim = st.trim; s.cam = CameraRig.modes[rig.mode]
-        s.stall = abs(st.alpha) > 15 * DEG * 0.9 && !st.onGround && simd_length(st.vel) > 5
+        s.stall = abs(st.alpha) > st.aStall - 2 * DEG && !st.onGround && simd_length(st.vel) > 5
         s.crashed = st.crashed; s.paused = st.paused; s.pad = input?.padLabel ?? ""
         s.fps = fps
         if simd_length(st.vel) > 15 {
@@ -536,6 +539,7 @@ func runFDMTest(_ direct: Bool) {
 
 let args = CommandLine.arguments
 if args.contains("--fdmtest") { runFDMTest(args.contains("--direct")) }
+if args.contains("--perf-test") { runPerfTest() }
 if args.contains("--film") { runFilm(args) }
 if args.contains("--display-test") { runDisplayTest(args) }
 if args.contains("--bench") {
